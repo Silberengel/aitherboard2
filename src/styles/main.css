@@ -164,6 +164,47 @@ th {
   word-break: break-word;
 }
 
+.post-body img.media-inline,
+.post-body video.media-inline,
+.post-body audio.media-inline {
+  display: block;
+  max-width: min(100%, 480px);
+  margin: 6px 0;
+  border: 1px solid #ccc;
+}
+
+.post-body img.media-inline {
+  max-height: 320px;
+}
+
+.post-body video.media-inline {
+  max-height: 360px;
+  background: #000;
+}
+
+.post-body audio.media-inline {
+  width: min(100%, 360px);
+  height: 2.5rem;
+}
+
+.post-body img.custom-emoji {
+  height: 1.25em;
+  width: auto;
+  vertical-align: -0.2em;
+  display: inline;
+  margin: 0 1px;
+}
+
+.post-body span.emoji {
+  font-size: 1.15em;
+  line-height: 1;
+  vertical-align: -0.1em;
+}
+
+.post-body a {
+  word-break: break-all;
+}
+
 .replies .post {
   background: #fff;
 }

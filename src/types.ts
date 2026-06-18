@@ -5,6 +5,8 @@ export const KIND = {
   COMMENT: 1111,
   REACTION: 7,
   METADATA: 0,
+  EMOJI_SET: 10030,
+  EMOJI_PACK: 30030,
 } as const;
 
 export type SortMode = 'bump' | 'new';
@@ -62,6 +64,7 @@ export function truncate(text: string, max = 120): string {
 
 export function formatTime(ts: number): string {
   return new Date(ts * 1000).toLocaleString(undefined, {
+    year: 'numeric',
     month: 'short',
     day: 'numeric',
     hour: '2-digit',

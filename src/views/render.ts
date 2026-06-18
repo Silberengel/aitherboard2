@@ -1,4 +1,6 @@
 import { eventCache } from '../cache/event-cache';
+import { renderPostBodies } from '../content/render';
+import { buildEmojiLookup } from '../nostr/emoji';
 import { nostr } from '../nostr/client';
 import { navigate } from '../router';
 import { escapeHtml, formatTime, truncate } from '../types';
@@ -205,6 +207,8 @@ export async function renderThread(root: HTMLElement, id: string): Promise<void>
     const profiles = await nostr.fetchProfiles(pubkeys);
 
     const opName = nostr.displayName(profiles.get(thread.pubkey), thread.pubkey);
+    const emoji = await buildEmojiLookup([thread, ...comments]);
+    const bodies = renderPostBodies([thread, ...comments], emoji);
 
     main.innerHTML = `
       <nav class="breadcrumb">
@@ -220,7 +224,7 @@ export async function renderThread(root: HTMLElement, id: string): Promise<void>
           <span class="mono">No. ${escapeHtml(id.slice(0, 8))}</span>
         </div>
         <h2 class="post-title">${escapeHtml(threadTitle(thread))}</h2>
-        <div class="post-body">${escapeHtml(thread.content)}</div>
+        <div class="post-body">${bodies.get(thread.id) ?? ''}</div>
       </article>
 
       <section class="panel replies">
@@ -237,7 +241,7 @@ export async function renderThread(root: HTMLElement, id: string): Promise<void>
               <span class="mono">${formatTime(c.created_at)}</span>
               <span class="mono">No. ${i + 2}</span>
             </div>
-            <div class="post-body">${escapeHtml(c.content)}</div>
+            <div class="post-body">${bodies.get(c.id) ?? ''}</div>
           </article>
         `,
           )
