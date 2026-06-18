@@ -5,11 +5,13 @@ export const KIND = {
   COMMENT: 1111,
   REACTION: 7,
   METADATA: 0,
+  EVENT_DELETION: 5,
   EMOJI_SET: 10030,
   EMOJI_PACK: 30030,
   HTTP_AUTH: 27235,
   RELAY_LIST: 10002,
   BLOCKED_RELAYS: 10006,
+  MUTE_LIST: 10000,
 } as const;
 
 export type SortMode = 'bump' | 'new';

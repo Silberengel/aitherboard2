@@ -16,7 +16,6 @@ import {
   type ReplyTarget,
 } from './forms';
 import { bindThreadInteractions } from './thread-ui';
-import { siteFooterHtml } from '../version';
 
 export async function renderHome(root: HTMLElement): Promise<void> {
   root.innerHTML = `
@@ -29,17 +28,14 @@ export async function renderHome(root: HTMLElement): Promise<void> {
         <h2>Boards</h2>
         <p class="muted">Loading boards…</p>
       </section>
-      ${siteFooterHtml('<span id="cache-info"></span>')}
     </main>
   `;
 
   const panel = root.querySelector('.panel')!;
-  const cacheInfo = root.querySelector('#cache-info')!;
 
   try {
     const boards = await nostr.discoverBoards();
     await eventCache.whenReady();
-    cacheInfo.textContent = `${eventCache.size()} events cached`;
 
     const defaultBoards = ['b', 'nostr', 'g', 'tech'];
     const allBoards = [...new Set([...defaultBoards, ...boards])];
@@ -148,27 +144,28 @@ export async function renderBoard(root: HTMLElement, tag: string): Promise<void>
           <button type="button" data-sort="new">Newest</button>
           <button type="button" id="new-thread-btn" class="btn">New thread</button>
         </div>
-        <p class="muted">Loading threads…</p>
+        <div id="board-list"><p class="muted">Loading threads…</p></div>
       </section>
     </main>
-    ${siteFooterHtml()}
   `;
 
   const panel = root.querySelector('.panel')!;
+  const listEl = panel.querySelector('#board-list')!;
+  const bumpBtn = panel.querySelector<HTMLButtonElement>('[data-sort="bump"]')!;
+  const newBtn = panel.querySelector<HTMLButtonElement>('[data-sort="new"]')!;
+  const newThreadBtn = panel.querySelector<HTMLButtonElement>('#new-thread-btn')!;
+
   let sort: 'bump' | 'new' = 'bump';
   let showNewForm = false;
-  let threads = await nostr.fetchBoardThreads(tag);
-  let comments: Awaited<ReturnType<typeof nostr.fetchComments>> = [];
-
-  // Batch-fetch comments for bump sorting (best-effort from cache + one relay pass)
-  const allComments = await Promise.all(
-    threads.slice(0, 50).map((t) => nostr.fetchComments(t.id)),
-  );
-  comments = allComments.flat();
-
-  const stats = nostr.computeThreadStats(threads, comments);
+  let threads: Awaited<ReturnType<typeof nostr.fetchBoardThreads>> = [];
+  let stats = new Map<string, { replyCount: number; lastBump: number }>();
 
   function renderList(): void {
+    bumpBtn.classList.toggle('active', sort === 'bump');
+    newBtn.classList.toggle('active', sort === 'new');
+    newThreadBtn.textContent = showNewForm ? 'Hide form' : 'New thread';
+
+    const scrollY = window.scrollY;
     const sorted = [...threads].sort((a, b) => {
       if (sort === 'new') return b.created_at - a.created_at;
       const sa = stats.get(a.id)?.lastBump ?? a.created_at;
@@ -176,18 +173,11 @@ export async function renderBoard(root: HTMLElement, tag: string): Promise<void>
       return sb - sa;
     });
 
-    panel.innerHTML = `
-      <div class="toolbar">
-        <span>Sort:</span>
-        <button type="button" data-sort="bump" class="${sort === 'bump' ? 'active' : ''}">Bump order</button>
-        <button type="button" data-sort="new" class="${sort === 'new' ? 'active' : ''}">Newest</button>
-        <button type="button" id="new-thread-btn" class="btn">${showNewForm ? 'Hide form' : 'New thread'}</button>
-      </div>
-      ${showNewForm ? newThreadFormHtml(tag) : ''}
-      ${
-        sorted.length === 0
-          ? '<p class="muted">No threads yet. Be the first.</p>'
-          : `
+    listEl.innerHTML =
+      (showNewForm ? newThreadFormHtml(tag) : '') +
+      (sorted.length === 0
+        ? '<p class="muted">No threads yet. Be the first.</p>'
+        : `
         <table class="thread-list">
           <thead>
             <tr><th>Replies</th><th>Subject</th><th>Author</th><th>Bump</th></tr>
@@ -208,25 +198,11 @@ export async function renderBoard(root: HTMLElement, tag: string): Promise<void>
               .join('')}
           </tbody>
         </table>
-      `
-      }
-    `;
-
-    panel.querySelectorAll('[data-sort]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        sort = (btn as HTMLButtonElement).dataset.sort as 'bump' | 'new';
-        renderList();
-      });
-    });
-
-    panel.querySelector('#new-thread-btn')?.addEventListener('click', () => {
-      showNewForm = !showNewForm;
-      renderList();
-    });
+      `);
 
     if (showNewForm) {
       bindNewThreadForm(
-        panel,
+        listEl,
         tag,
         (threadId) => navigate({ page: 'thread', id: threadId }),
         () => {
@@ -235,8 +211,35 @@ export async function renderBoard(root: HTMLElement, tag: string): Promise<void>
         },
       );
     }
+
+    window.scrollTo(0, scrollY);
   }
 
+  bumpBtn.addEventListener('click', (e) => {
+    e.preventDefault();
+    if (sort === 'bump') return;
+    sort = 'bump';
+    renderList();
+  });
+
+  newBtn.addEventListener('click', (e) => {
+    e.preventDefault();
+    if (sort === 'new') return;
+    sort = 'new';
+    renderList();
+  });
+
+  newThreadBtn.addEventListener('click', (e) => {
+    e.preventDefault();
+    showNewForm = !showNewForm;
+    renderList();
+  });
+
+  threads = await nostr.fetchBoardThreads(tag);
+  const allComments = await Promise.all(
+    threads.slice(0, 50).map((t) => nostr.fetchComments(t.id)),
+  );
+  stats = nostr.computeThreadStats(threads, allComments.flat());
   renderList();
 }
 
@@ -246,7 +249,6 @@ export async function renderThread(root: HTMLElement, id: string): Promise<void>
       <h1><a href="#/">aitherboard</a></h1>
     </header>
     <main><p class="muted">Loading thread…</p></main>
-    ${siteFooterHtml()}
   `;
 
   const main = root.querySelector('main')!;

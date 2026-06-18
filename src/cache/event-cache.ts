@@ -115,6 +115,29 @@ export class EventCache {
     return this.records.has(id);
   }
 
+  peek(id: string): Event | undefined {
+    return this.records.get(id)?.event;
+  }
+
+  delete(id: string): boolean {
+    if (!this.records.has(id)) return false;
+    this.records.delete(id);
+    const idx = this.order.indexOf(id);
+    if (idx >= 0) this.order.splice(idx, 1);
+    void this.db?.delete(STORE, id);
+    return true;
+  }
+
+  deleteByAuthorKind(pubkey: string, kind: number): number {
+    let removed = 0;
+    for (const [id, record] of [...this.records.entries()]) {
+      if (record.event.pubkey === pubkey && record.event.kind === kind) {
+        if (this.delete(id)) removed++;
+      }
+    }
+    return removed;
+  }
+
   size(): number {
     return this.records.size;
   }

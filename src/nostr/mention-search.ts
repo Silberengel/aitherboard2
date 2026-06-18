@@ -1,6 +1,7 @@
 import { nip05, nip19, type Event } from 'nostr-tools';
 import { eventCache } from '../cache/event-cache';
 import { nostr } from './client';
+import { ensureMuteList } from './mute-list';
 import { KIND } from '../types';
 import {
   mentionLabelFromProfile,
@@ -225,5 +226,6 @@ export async function searchMentionCandidates(query: string): Promise<MentionCan
   const nip05Hit = await nip05Promise;
   if (nip05Hit) lists.push([nip05Hit]);
 
-  return mergeCandidates(lists);
+  const mutes = await ensureMuteList();
+  return mergeCandidates(lists).filter((c) => !mutes.pubkeys.has(c.pubkey));
 }

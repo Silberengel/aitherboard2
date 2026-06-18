@@ -7,6 +7,7 @@ import {
 import { displayNameFromProfile } from './profiles';
 import { anonDisplayName, isAnonSessionPubkey } from './session-identity';
 import { getReadRelays } from './relays';
+import { ensureMuteList, filterMutedEvents } from './mute-list';
 import { eventCache } from '../cache/event-cache';
 import { KIND, loadSettings, type ThreadStats } from '../types';
 
@@ -27,14 +28,16 @@ class NostrClient {
         const cached = eventCache.getMany(idFilter.ids);
         if (cached.length === idFilter.ids.length) {
           void this.fetchFromRelays(filters).then((fresh) => eventCache.putMany(fresh));
-          return cached;
+          const mutes = await ensureMuteList();
+          return filterMutedEvents(cached, mutes);
         }
       }
     }
 
     const events = await this.fetchFromRelays(filters);
     eventCache.putMany(events);
-    return events;
+    const mutes = await ensureMuteList();
+    return filterMutedEvents(events, mutes);
   }
 
   private async queryRelays(filters: Filter[]): Promise<Event[]> {
@@ -58,6 +61,11 @@ class NostrClient {
     return events[0] ?? null;
   }
 
+  private async applyMuteFilter(events: Event[]): Promise<Event[]> {
+    const mutes = await ensureMuteList();
+    return filterMutedEvents(events, mutes);
+  }
+
   async fetchBoardThreads(board: string, limit = 100): Promise<Event[]> {
     await eventCache.whenReady();
 
@@ -73,7 +81,8 @@ class NostrClient {
 
     const byId = new Map<string, Event>();
     for (const e of [...cached, ...fresh]) byId.set(e.id, e);
-    return [...byId.values()].sort((a, b) => b.created_at - a.created_at);
+    const merged = [...byId.values()].sort((a, b) => b.created_at - a.created_at);
+    return this.applyMuteFilter(merged);
   }
 
   async fetchComments(threadId: string): Promise<Event[]> {
@@ -87,7 +96,8 @@ class NostrClient {
 
     const byId = new Map<string, Event>();
     for (const e of [...cached, ...fresh]) byId.set(e.id, e);
-    return [...byId.values()].sort((a, b) => a.created_at - b.created_at);
+    const merged = [...byId.values()].sort((a, b) => a.created_at - b.created_at);
+    return this.applyMuteFilter(merged);
   }
 
   async fetchProfiles(pubkeys: string[]): Promise<Map<string, Event>> {
@@ -111,7 +121,8 @@ class NostrClient {
     eventCache.putMany(fresh);
 
     const counts = new Map<string, number>();
-    for (const e of [...cached, ...fresh]) {
+    const mutes = await ensureMuteList();
+    for (const e of filterMutedEvents([...cached, ...fresh], mutes)) {
       for (const t of e.tags) {
         if (t[0] !== 't' || !t[1]) continue;
         counts.set(t[1], (counts.get(t[1]) ?? 0) + 1);
