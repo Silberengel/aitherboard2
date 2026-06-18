@@ -3,6 +3,7 @@ import { eventCache } from '../cache/event-cache';
 import { renderPostBodies } from '../content/render';
 import { buildEmojiLookup } from '../nostr/emoji';
 import { nostr } from '../nostr/client';
+import { jumbleUserUrl } from '../nostr/jumble-links';
 import { nip05FromProfile } from '../nostr/profiles';
 import { navigate } from '../router';
 import { escapeHtml, formatTime, truncate } from '../types';
@@ -87,7 +88,7 @@ function authorBadgeHtml(profile: Event | undefined, pubkey: string): string {
   const npub = nostr.npub(pubkey);
   const nip05 = nip05FromProfile(profile);
   const nip05Html = nip05 ? `<span class="nip05">${escapeHtml(nip05)}</span>` : '';
-  return `<a class="name" href="https://njump.me/${escapeHtml(npub)}" target="_blank" rel="noopener noreferrer" title="${escapeHtml(npub)}">${escapeHtml(name)}</a>${nip05Html}`;
+  return `<a class="name" href="${escapeHtml(jumbleUserUrl(npub))}" target="_blank" rel="noopener noreferrer" title="${escapeHtml(npub)}">${escapeHtml(name)}</a>${nip05Html}`;
 }
 
 export async function renderBoard(root: HTMLElement, tag: string): Promise<void> {

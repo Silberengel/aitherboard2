@@ -3,6 +3,7 @@ import type { Event } from 'nostr-tools';
 import { eventCache } from '../cache/event-cache';
 import { KIND } from '../types';
 import { mentionLabelFromProfile, nip05FromProfile } from './profiles';
+import { jumbleUserUrl } from './jumble-links';
 import { nostr } from './client';
 
 const BECH32_ID = '(npub1[a-z0-9]+|nprofile1[a-z0-9]+)';
@@ -228,7 +229,8 @@ export function mentionTags(pubkeys: string[], relayHint = ''): string[][] {
 }
 
 export function renderMentionHtml(match: MentionMatch): string {
-  return `<a class="mention" href="https://njump.me/${escapeAttr(match.hrefBech32)}" target="_blank" rel="noopener noreferrer" title="${escapeAttr(match.npub)}">${escapeAttr(match.label)}</a>`;
+  const href = jumbleUserUrl(match.hrefBech32);
+  return `<a class="mention" href="${escapeAttr(href)}" target="_blank" rel="noopener noreferrer" title="${escapeAttr(match.npub)}">${escapeAttr(match.label)}</a>`;
 }
 
 function escapeAttr(text: string): string {

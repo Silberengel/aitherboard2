@@ -228,12 +228,33 @@ th {
 }
 
 .post-body img.media-inline,
-.post-body video.media-inline,
-.post-body audio.media-inline {
+.post-body video.media-inline {
+  display: block;
+  max-width: min(100%, 480px);
+  margin: 0;
+  border: none;
+  pointer-events: none;
+}
+
+.media-thumb {
   display: block;
   max-width: min(100%, 480px);
   margin: 6px 0;
+  padding: 0;
   border: 1px solid #ccc;
+  background: #f8f8f8;
+  cursor: pointer;
+  text-align: left;
+  font: inherit;
+}
+
+.media-thumb:hover {
+  border-color: #888;
+}
+
+.media-thumb:focus-visible {
+  outline: 2px solid #34345c;
+  outline-offset: 2px;
 }
 
 .post-body img.media-inline {
@@ -243,11 +264,92 @@ th {
 .post-body video.media-inline {
   max-height: 360px;
   background: #000;
+  width: 100%;
 }
 
-.post-body audio.media-inline {
-  width: min(100%, 360px);
-  height: 2.5rem;
+.media-inline.media-audio-label {
+  display: block;
+  padding: 10px 14px;
+  color: #34345c;
+  font-weight: bold;
+}
+
+body.media-player-open {
+  overflow: hidden;
+}
+
+.media-player {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.media-player[hidden] {
+  display: none !important;
+}
+
+.media-player-backdrop {
+  position: absolute;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.85);
+}
+
+.media-player-panel {
+  position: relative;
+  z-index: 1;
+  max-width: min(96vw, 1200px);
+  max-height: 96vh;
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 2.5rem 1rem 1rem;
+}
+
+.media-player-close {
+  position: absolute;
+  top: 0.25rem;
+  right: 0.25rem;
+  z-index: 2;
+  width: 2rem;
+  height: 2rem;
+  border: none;
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.15);
+  color: #fff;
+  font-size: 1.5rem;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.media-player-close:hover {
+  background: rgba(255, 255, 255, 0.3);
+}
+
+.media-player-body {
+  max-width: 100%;
+  max-height: calc(96vh - 3rem);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.media-player-body img.media-player-image,
+.media-player-body video.media-player-video {
+  max-width: 100%;
+  max-height: calc(96vh - 3rem);
+  width: auto;
+  height: auto;
+  object-fit: contain;
+  background: #000;
+}
+
+.media-player-body audio.media-player-audio {
+  width: min(96vw, 480px);
+  max-width: 100%;
 }
 
 .post-body img.custom-emoji {

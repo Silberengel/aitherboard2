@@ -1,6 +1,7 @@
 import type { Event } from 'nostr-tools';
 import * as nodeEmoji from 'node-emoji';
 import { resolveMentions, renderMentionHtml } from '../nostr/mentions';
+import { jumbleUrl } from '../nostr/jumble-links';
 import { escapeHtml } from '../types';
 import type { EmojiResolver } from '../nostr/emoji';
 
@@ -50,16 +51,23 @@ function detectMediaKind(url: string): MediaKind | null {
   }
 }
 
+function mediaThumb(kind: MediaKind, url: string, inner: string): string {
+  return `<button type="button" class="media-thumb" data-media-kind="${kind}" data-media-src="${escapeHtml(url)}" aria-label="Open ${kind}">${inner}</button>`;
+}
+
 function renderImage(url: string, alt = ''): string {
-  return `<img class="media-inline media-image" src="${escapeHtml(url)}" alt="${escapeHtml(alt || 'image')}" loading="lazy" />`;
+  const img = `<img class="media-inline media-image" src="${escapeHtml(url)}" alt="${escapeHtml(alt || 'image')}" loading="lazy" />`;
+  return mediaThumb('image', url, img);
 }
 
 function renderVideo(url: string): string {
-  return `<video class="media-inline media-video" src="${escapeHtml(url)}" controls preload="metadata" playsinline></video>`;
+  const video = `<video class="media-inline media-video" src="${escapeHtml(url)}" preload="metadata" muted playsinline></video>`;
+  return mediaThumb('video', url, video);
 }
 
 function renderAudio(url: string): string {
-  return `<audio class="media-inline media-audio" src="${escapeHtml(url)}" controls preload="metadata"></audio>`;
+  const label = `<span class="media-inline media-audio-label">▶ Audio</span>`;
+  return mediaThumb('audio', url, label);
 }
 
 function renderMedia(url: string, alt = ''): string {
@@ -90,7 +98,7 @@ function shortenText(text: string, max = 25): string {
 
 function renderNostrUri(uri: string): string {
   const bech32 = uri.replace(/^nostr:/i, '');
-  const href = `https://njump.me/${bech32}`;
+  const href = jumbleUrl(bech32);
   const label = shortenText(/^nostr:/i.test(uri) ? uri : `nostr:${bech32}`, 25);
   return `<a class="nostr-uri" href="${escapeHtml(href)}" target="_blank" rel="noopener noreferrer" title="${escapeHtml(bech32)}">${escapeHtml(label)}</a>`;
 }

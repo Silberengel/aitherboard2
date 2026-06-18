@@ -1,5 +1,6 @@
 import { eventCache } from './cache/event-cache';
 import { onRouteChange, parseRoute } from './router';
+import { initMediaPlayer } from './views/media-player';
 import { renderBoard, renderHome, renderThread } from './views/render';
 
 const app = document.getElementById('app')!;
@@ -21,6 +22,7 @@ async function render(): Promise<void> {
 }
 
 async function boot(): Promise<void> {
+  initMediaPlayer();
   await eventCache.whenReady();
   onRouteChange(() => {
     void render();
