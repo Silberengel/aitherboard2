@@ -1,5 +1,6 @@
-import { nip05, nip19, SimplePool, type Event } from 'nostr-tools';
+import { nip05, nip19, type Event } from 'nostr-tools';
 import { eventCache } from '../cache/event-cache';
+import { nostr } from './client';
 import { KIND } from '../types';
 import {
   mentionLabelFromProfile,
@@ -7,7 +8,6 @@ import {
   parseProfile,
   shortNpub,
 } from './profiles';
-import { getReadRelays } from './relays';
 
 export interface MentionCandidate {
   pubkey: string;
@@ -18,6 +18,10 @@ export interface MentionCandidate {
 }
 
 const MAX_RESULTS = 8;
+const MAX_PROFILE_FETCH = 100;
+
+const fetchedParticipantPubkeys = new Set<string>();
+let participantFetch: Promise<void> | null = null;
 
 function candidateFromProfile(event: Event, score: number): MentionCandidate {
   const pubkey = event.pubkey;
@@ -38,12 +42,28 @@ function candidateFromProfile(event: Event, score: number): MentionCandidate {
   };
 }
 
-function profileMatchesQuery(meta: ReturnType<typeof parseProfile>, q: string): number {
+function profileMatchesQuery(
+  meta: ReturnType<typeof parseProfile>,
+  q: string,
+  pubkey: string,
+): number {
+  const pk = pubkey.toLowerCase();
+  if (pk === q) return 100;
+  if (q.length >= 8 && pk.startsWith(q)) return 95;
+
+  let npub = '';
+  try {
+    npub = nip19.npubEncode(pubkey).toLowerCase();
+  } catch {
+    /* ignore */
+  }
+  if (npub && (npub === q || npub.startsWith(q))) return 95;
+
   if (!meta) return 0;
 
-  const display = meta.display_name?.trim().toLowerCase() ?? '';
-  const name = meta.name?.trim().toLowerCase() ?? '';
-  const nip05Id = meta.nip05?.trim().toLowerCase() ?? '';
+  const display = meta.display_name?.toLowerCase() ?? '';
+  const name = meta.name?.toLowerCase() ?? '';
+  const nip05Id = meta.nip05?.toLowerCase() ?? '';
   const nip05Local = nip05Id.split('@')[0] ?? '';
 
   if (display === q || name === q || nip05Id === q || nip05Local === q) return 100;
@@ -53,36 +73,82 @@ function profileMatchesQuery(meta: ReturnType<typeof parseProfile>, q: string): 
   return 0;
 }
 
-function searchCachedProfiles(query: string): MentionCandidate[] {
-  const q = query.trim().toLowerCase();
-  if (!q) return [];
-
-  const matches: MentionCandidate[] = [];
-  for (const profile of eventCache.getByKind(KIND.METADATA)) {
-    const meta = parseProfile(profile);
-    const score = profileMatchesQuery(meta, q);
-    if (score > 0) matches.push(candidateFromProfile(profile, score));
+function dedupeProfilesByAuthor(events: Event[]): Event[] {
+  const byAuthor = new Map<string, Event>();
+  for (const event of events) {
+    const existing = byAuthor.get(event.pubkey);
+    if (!existing || event.created_at > existing.created_at) {
+      byAuthor.set(event.pubkey, event);
+    }
   }
+  return [...byAuthor.values()];
+}
 
+function filterProfiles(events: Event[], q: string): MentionCandidate[] {
+  const matches: MentionCandidate[] = [];
+  for (const event of dedupeProfilesByAuthor(events)) {
+    const score = profileMatchesQuery(parseProfile(event), q, event.pubkey);
+    if (score > 0) matches.push(candidateFromProfile(event, score));
+  }
   return matches;
 }
 
-async function searchRelays(query: string): Promise<MentionCandidate[]> {
-  const q = query.trim();
-  if (q.length < 2) return [];
-
-  const relays = await getReadRelays();
-  if (relays.length === 0) return [];
-
-  const pool = new SimplePool();
-  try {
-    const events = await pool.querySync(relays, { kinds: [KIND.METADATA], search: q, limit: 20 });
-    return events.map((event) => candidateFromProfile(event, 20));
-  } catch {
-    return [];
-  } finally {
-    pool.close(relays);
+function knownPubkeys(): string[] {
+  const set = new Set<string>();
+  for (const kind of [KIND.THREAD, KIND.COMMENT, KIND.METADATA]) {
+    for (const event of eventCache.getByKind(kind)) {
+      set.add(event.pubkey);
+    }
   }
+  return [...set];
+}
+
+function cachedProfilePubkeys(): Set<string> {
+  return new Set(eventCache.getByKind(KIND.METADATA).map((e) => e.pubkey));
+}
+
+function missingParticipantPubkeys(): string[] {
+  const cached = cachedProfilePubkeys();
+  return knownPubkeys().filter((pk) => !cached.has(pk) && !fetchedParticipantPubkeys.has(pk));
+}
+
+async function ensureParticipantProfiles(): Promise<void> {
+  if (participantFetch) {
+    await participantFetch;
+    return;
+  }
+
+  const missing = missingParticipantPubkeys().slice(0, MAX_PROFILE_FETCH);
+  if (missing.length === 0) return;
+
+  for (const pk of missing) fetchedParticipantPubkeys.add(pk);
+
+  participantFetch = nostr.fetchProfiles(missing).then(() => undefined);
+  try {
+    await participantFetch;
+  } finally {
+    participantFetch = null;
+  }
+}
+
+function decodeQueryPubkey(query: string): string | null {
+  const q = query.trim();
+  if (/^[0-9a-fA-F]{64}$/.test(q)) return q.toLowerCase();
+  if (/^npub1/i.test(q)) {
+    try {
+      const decoded = nip19.decode(q);
+      if (decoded.type === 'npub') return decoded.data as string;
+    } catch {
+      /* ignore */
+    }
+  }
+  return null;
+}
+
+function searchCachedProfiles(query: string): MentionCandidate[] {
+  const q = query.trim().toLowerCase();
+  if (!q) return [];
+  return filterProfiles(eventCache.getByKind(KIND.METADATA), q);
 }
 
 async function searchNip05(query: string): Promise<MentionCandidate | null> {
@@ -93,16 +159,19 @@ async function searchNip05(query: string): Promise<MentionCandidate | null> {
     const result = await nip05.queryProfile(trimmed);
     if (!result?.pubkey) return null;
 
-    const pubkey = result.pubkey;
+    const profiles = await nostr.fetchProfiles([result.pubkey]);
+    const profile = profiles.get(result.pubkey);
+    if (profile) return candidateFromProfile(profile, 100);
+
     let npub: string;
     try {
-      npub = nip19.npubEncode(pubkey);
+      npub = nip19.npubEncode(result.pubkey);
     } catch {
-      npub = pubkey;
+      npub = result.pubkey;
     }
 
     return {
-      pubkey,
+      pubkey: result.pubkey,
       npub,
       label: `@${trimmed.split('@')[0]}`,
       detail: trimmed,
@@ -136,13 +205,24 @@ export async function searchMentionCandidates(query: string): Promise<MentionCan
   const q = query.trim();
   if (!q) return [];
 
-  const [cached, relay, nip05Hit] = await Promise.all([
-    Promise.resolve(searchCachedProfiles(q)),
-    searchRelays(q),
-    searchNip05(q),
-  ]);
+  const ql = q.toLowerCase();
+  const lists: MentionCandidate[][] = [searchCachedProfiles(ql)];
 
-  const lists: MentionCandidate[][] = [cached, relay];
+  const strongCacheHit = lists[0]!.some((c) => c.score >= 80);
+  const nip05Promise = ql.includes('@') ? searchNip05(q) : Promise.resolve(null);
+
+  if (!strongCacheHit) {
+    const pubkey = decodeQueryPubkey(q);
+    if (pubkey) {
+      await nostr.fetchProfiles([pubkey]);
+      lists.push(searchCachedProfiles(ql));
+    } else {
+      await ensureParticipantProfiles();
+      lists.push(searchCachedProfiles(ql));
+    }
+  }
+
+  const nip05Hit = await nip05Promise;
   if (nip05Hit) lists.push([nip05Hit]);
 
   return mergeCandidates(lists);

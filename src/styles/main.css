@@ -198,6 +198,11 @@ th {
 .post-meta .name {
   color: #117743;
   font-weight: bold;
+  text-decoration: none;
+}
+
+.post-meta .name:hover {
+  text-decoration: underline;
 }
 
 .post-meta .nip05 {
@@ -267,6 +272,12 @@ th {
   color: #117743;
   font-weight: bold;
   word-break: break-word;
+}
+
+.post-body a.nostr-uri {
+  color: #34345c;
+  font-weight: bold;
+  word-break: break-all;
 }
 
 .replies .post {

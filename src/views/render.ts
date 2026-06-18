@@ -84,9 +84,10 @@ function navTrail(parts: string[]): string {
 
 function authorBadgeHtml(profile: Event | undefined, pubkey: string): string {
   const name = nostr.displayName(profile, pubkey);
+  const npub = nostr.npub(pubkey);
   const nip05 = nip05FromProfile(profile);
   const nip05Html = nip05 ? `<span class="nip05">${escapeHtml(nip05)}</span>` : '';
-  return `<span class="name">${escapeHtml(name)}</span>${nip05Html}`;
+  return `<a class="name" href="https://njump.me/${escapeHtml(npub)}" target="_blank" rel="noopener noreferrer" title="${escapeHtml(npub)}">${escapeHtml(name)}</a>${nip05Html}`;
 }
 
 export async function renderBoard(root: HTMLElement, tag: string): Promise<void> {

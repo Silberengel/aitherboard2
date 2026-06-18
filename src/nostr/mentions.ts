@@ -148,7 +148,16 @@ export interface MentionMatch {
   end: number;
   pubkey: string;
   npub: string;
+  hrefBech32: string;
   label: string;
+}
+
+function mentionHrefBech32(token: MentionToken, npub: string): string {
+  if (token.kind !== 'bech32') return npub;
+  const raw = token.text.replace(/^nostr:/i, '');
+  if (/^(npub1|nprofile1)/i.test(raw)) return raw;
+  if (/^(npub1|nprofile1)/i.test(token.value)) return token.value;
+  return npub;
 }
 
 async function labelForMention(
@@ -201,6 +210,7 @@ export async function resolveMentions(content: string): Promise<MentionMatch[]> 
       end: token.end,
       pubkey,
       npub,
+      hrefBech32: mentionHrefBech32(token, npub),
       label,
     });
   }
@@ -218,7 +228,7 @@ export function mentionTags(pubkeys: string[], relayHint = ''): string[][] {
 }
 
 export function renderMentionHtml(match: MentionMatch): string {
-  return `<a class="mention" href="https://njump.me/${match.npub}" target="_blank" rel="noopener noreferrer" title="${escapeAttr(match.npub)}">${escapeAttr(match.label)}</a>`;
+  return `<a class="mention" href="https://njump.me/${escapeAttr(match.hrefBech32)}" target="_blank" rel="noopener noreferrer" title="${escapeAttr(match.npub)}">${escapeAttr(match.label)}</a>`;
 }
 
 function escapeAttr(text: string): string {

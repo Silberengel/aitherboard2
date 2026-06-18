@@ -9,10 +9,32 @@ export interface ProfileMeta {
   about?: string;
 }
 
+export interface ProfileMeta {
+  name?: string;
+  display_name?: string;
+  nip05?: string;
+  picture?: string;
+  about?: string;
+}
+
+function metaString(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const trimmed = value.trim();
+  return trimmed || undefined;
+}
+
 export function parseProfile(event: Event | undefined): ProfileMeta | null {
   if (!event) return null;
   try {
-    return JSON.parse(event.content) as ProfileMeta;
+    const raw = JSON.parse(event.content) as Record<string, unknown>;
+    const meta: ProfileMeta = {
+      name: metaString(raw.name),
+      display_name: metaString(raw.display_name),
+      nip05: metaString(raw.nip05),
+      picture: metaString(raw.picture),
+      about: metaString(raw.about),
+    };
+    return meta;
   } catch {
     return null;
   }
@@ -20,7 +42,7 @@ export function parseProfile(event: Event | undefined): ProfileMeta | null {
 
 export function displayNameFromMeta(meta: ProfileMeta | null, pubkey: string): string {
   if (!meta) return `${pubkey.slice(0, 8)}…`;
-  return meta.display_name?.trim() || meta.name?.trim() || `${pubkey.slice(0, 8)}…`;
+  return meta.display_name || meta.name || `${pubkey.slice(0, 8)}…`;
 }
 
 export function displayNameFromProfile(profile: Event | undefined, pubkey: string): string {
@@ -28,8 +50,7 @@ export function displayNameFromProfile(profile: Event | undefined, pubkey: strin
 }
 
 export function nip05FromProfile(profile: Event | undefined): string | undefined {
-  const meta = parseProfile(profile);
-  return meta?.nip05?.trim() || undefined;
+  return parseProfile(profile)?.nip05;
 }
 
 export function shortNpub(pubkey: string): string {
@@ -43,7 +64,7 @@ export function shortNpub(pubkey: string): string {
 /** Label shown for a resolved mention in post content. */
 export function mentionLabelFromProfile(profile: Event | undefined, pubkey: string): string {
   const meta = parseProfile(profile);
-  if (meta?.display_name?.trim()) return `@${meta.display_name.trim()}`;
-  if (meta?.name?.trim()) return `@${meta.name.trim()}`;
+  if (meta?.display_name) return `@${meta.display_name}`;
+  if (meta?.name) return `@${meta.name}`;
   return `@${shortNpub(pubkey)}`;
 }

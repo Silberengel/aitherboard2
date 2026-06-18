@@ -83,7 +83,6 @@ export function bindMentionAutocomplete(textarea: HTMLTextAreaElement): void {
     const newPos = before.length + insertion.length;
     textarea.selectionStart = newPos;
     textarea.selectionEnd = newPos;
-    textarea.dispatchEvent(new Event('input', { bubbles: true }));
     hide();
     textarea.focus();
   }
@@ -109,7 +108,7 @@ export function bindMentionAutocomplete(textarea: HTMLTextAreaElement): void {
 
   const debouncedSearch = debounce(() => {
     void runSearch();
-  }, 250);
+  }, 400);
 
   textarea.addEventListener('input', () => {
     const active = getActiveMention(textarea);

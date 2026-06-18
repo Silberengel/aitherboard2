@@ -6,6 +6,7 @@ import type { EmojiResolver } from '../nostr/emoji';
 
 const URL_RE = /https?:\/\/[^\s<>"']+/g;
 const SHORTCODE_RE = /:([a-zA-Z0-9_+-]+):/g;
+const NOSTR_URI_RE = /nostr:(?:nevent1|naddr1|npub1|nprofile1)[a-z0-9]+|(?<![a-z0-9])(?:npub1|nprofile1)[a-z0-9]+(?![a-z0-9])/gi;
 const MD_IMAGE_RE = /!\[([^\]]*)\]\((https?:\/\/[^)\s]+)\)/g;
 
 const IMAGE_EXT = /\.(gif|jpe?g|png|webp|avif|bmp)(\?|$)/i;
@@ -82,6 +83,18 @@ function renderLink(url: string): string {
   return renderMedia(url);
 }
 
+function shortenText(text: string, max = 25): string {
+  if (text.length <= max) return text;
+  return `${text.slice(0, max - 1)}…`;
+}
+
+function renderNostrUri(uri: string): string {
+  const bech32 = uri.replace(/^nostr:/i, '');
+  const href = `https://njump.me/${bech32}`;
+  const label = shortenText(/^nostr:/i.test(uri) ? uri : `nostr:${bech32}`, 25);
+  return `<a class="nostr-uri" href="${escapeHtml(href)}" target="_blank" rel="noopener noreferrer" title="${escapeHtml(bech32)}">${escapeHtml(label)}</a>`;
+}
+
 function renderShortcode(code: string, authorPubkey: string, emoji: EmojiResolver): string {
   const customUrl = emoji.resolve(code, authorPubkey);
   if (customUrl) {
@@ -105,7 +118,7 @@ function renderSegmentTokens(text: string, authorPubkey: string, emoji: EmojiRes
 
   let html = '';
   let last = 0;
-  const re = new RegExp(`${URL_RE.source}|${SHORTCODE_RE.source}`, 'g');
+  const re = new RegExp(`${URL_RE.source}|${SHORTCODE_RE.source}|${NOSTR_URI_RE.source}`, 'gi');
   let match: RegExpExecArray | null;
 
   while ((match = re.exec(text)) !== null) {
@@ -114,6 +127,8 @@ function renderSegmentTokens(text: string, authorPubkey: string, emoji: EmojiRes
 
     if (full.startsWith('http')) {
       html += renderLink(full);
+    } else if (/^nostr:/i.test(full) || /^(npub1|nprofile1)/i.test(full)) {
+      html += renderNostrUri(full);
     } else if (full.startsWith(':') && full.endsWith(':') && match[1]) {
       html += renderShortcode(match[1], authorPubkey, emoji);
     } else {
