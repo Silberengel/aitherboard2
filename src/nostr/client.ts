@@ -10,7 +10,7 @@ import { getReadRelays } from './relays';
 import { ensureMuteList, filterMutedEvents, type MuteList } from './mute-list';
 import { eventCache } from '../cache/event-cache';
 import { KIND, loadSettings, type ThreadStats } from '../types';
-import { reactionTargetId } from './votes';
+import { normalizeVoteContent, reactionTargetId } from './votes';
 
 const RELAY_QUERY_MS = 5000;
 const COMMENT_CHUNK = 15;
@@ -264,8 +264,13 @@ class NostrClient {
       .map(([tag]) => tag);
   }
 
-  computeThreadStats(threads: Event[], comments: Event[]): Map<string, ThreadStats> {
+  computeThreadStats(
+    threads: Event[],
+    comments: Event[],
+    reactions: Event[] = [],
+  ): Map<string, ThreadStats> {
     const stats = new Map<string, ThreadStats>();
+    const threadIds = new Set(threads.map((t) => t.id));
 
     for (const thread of threads) {
       stats.set(thread.id, { replyCount: 0, lastBump: thread.created_at });
@@ -278,6 +283,15 @@ class NostrClient {
       if (!s) continue;
       s.replyCount += 1;
       s.lastBump = Math.max(s.lastBump, comment.created_at);
+    }
+
+    for (const reaction of reactions) {
+      if (!normalizeVoteContent(reaction.content)) continue;
+      const targetId = reactionTargetId(reaction, threadIds);
+      if (!targetId) continue;
+      const s = stats.get(targetId);
+      if (!s) continue;
+      s.lastBump = Math.max(s.lastBump, reaction.created_at);
     }
 
     return stats;

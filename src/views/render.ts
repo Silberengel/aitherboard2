@@ -10,7 +10,7 @@ import { nip05FromProfile } from '../nostr/profiles';
 import { getActivePubkey } from '../nostr/session-identity';
 import { indexReactionsByTarget, voteScore } from '../nostr/votes';
 import { navigate } from '../router';
-import { escapeHtml, formatTime, shortId, threadTitle, truncate, type ReplySortMode } from '../types';
+import { escapeHtml, formatTime, KIND, shortId, threadTitle, truncate, type ReplySortMode } from '../types';
 import {
   bindNewThreadForm,
   bindReplyForm,
@@ -20,6 +20,17 @@ import {
 } from './forms';
 import { bindThreadInteractions } from './thread-ui';
 import { bindVoteButtons, boardScoreHtml, tallyForPost, voteButtonsHtml } from './vote-ui';
+
+function profilesFromCache(pubkeys: string[]): Map<string, Event> {
+  const needed = new Set(pubkeys);
+  const fromCache = new Map<string, Event>();
+  for (const e of eventCache.getByKind(KIND.METADATA)) {
+    if (!needed.has(e.pubkey)) continue;
+    const prev = fromCache.get(e.pubkey);
+    if (!prev || e.created_at > prev.created_at) fromCache.set(e.pubkey, e);
+  }
+  return fromCache;
+}
 
 function boardThreadScores(
   threads: Event[],
@@ -167,6 +178,28 @@ function authorBadgeHtml(profile: Event | undefined, pubkey: string): string {
   return `<a class="name" href="${escapeHtml(jumbleUserUrl(npub))}" target="_blank" rel="noopener noreferrer" title="${escapeHtml(npub)}">${escapeHtml(name)}</a>${nip05Html}`;
 }
 
+function authorListHtml(profile: Event | undefined, pubkey: string): string {
+  const name = nostr.displayName(profile, pubkey);
+  const npub = nostr.npub(pubkey);
+  const short = truncate(name, 100);
+  return `<a class="name" href="${escapeHtml(jumbleUserUrl(npub))}" target="_blank" rel="noopener noreferrer" title="${escapeHtml(name)}">${escapeHtml(short)}</a>`;
+}
+
+function threadDatesHtml(createdAt: number, lastBump: number): string {
+  return `
+    <div class="thread-dates">
+      <div class="thread-date-line">
+        <span class="thread-date-label">Created</span>
+        <span class="mono">${escapeHtml(formatTime(createdAt))}</span>
+      </div>
+      <div class="thread-date-line">
+        <span class="thread-date-label">Bumped</span>
+        <span class="mono">${escapeHtml(formatTime(lastBump))}</span>
+      </div>
+    </div>
+  `;
+}
+
 function postIdButton(eventId: string): string {
   return `<button type="button" class="post-id mono" data-reply-to="${escapeHtml(eventId)}" title="Reply to this event">${escapeHtml(shortId(eventId))}</button>`;
 }
@@ -251,23 +284,29 @@ export async function renderBoard(root: HTMLElement, tag: string): Promise<void>
   let threads: Awaited<ReturnType<typeof nostr.fetchBoardThreads>> = [];
   let stats = new Map<string, { replyCount: number; lastBump: number }>();
   let voteScores = new Map<string, number>();
+  let profiles = new Map<string, Event>();
   let bumpStatsLoaded = false;
   let voteScoresLoaded = false;
 
   async function refreshBumpStats(): Promise<void> {
-    const comments = await nostr.fetchCommentsForThreads(
-      threads.slice(0, 50).map((t) => t.id),
-    );
-    stats = nostr.computeThreadStats(threads, comments);
+    const ids = threads.slice(0, 50).map((t) => t.id);
+    const [comments, reactions] = await Promise.all([
+      nostr.fetchCommentsForThreads(ids),
+      nostr.fetchReactionsForEvents(ids),
+    ]);
+    stats = nostr.computeThreadStats(threads, comments, reactions);
     bumpStatsLoaded = true;
     renderList();
   }
 
   function applyCachedBumpStats(): void {
+    const ids = threads.slice(0, 50).map((t) => t.id);
+    const postIdSet = new Set(ids);
     const cachedComments = threads
       .slice(0, 50)
       .flatMap((t) => eventCache.getCommentsForThread(t.id));
-    stats = nostr.computeThreadStats(threads, cachedComments);
+    const cachedReactions = eventCache.getReactionsForTargets(postIdSet);
+    stats = nostr.computeThreadStats(threads, cachedComments, cachedReactions);
   }
 
   async function refreshVoteScores(): Promise<void> {
@@ -281,6 +320,15 @@ export async function renderBoard(root: HTMLElement, tag: string): Promise<void>
 
   function applyCachedVoteScores(): void {
     voteScores = cachedBoardVoteScores(threads);
+  }
+
+  function applyCachedProfiles(): void {
+    profiles = profilesFromCache(threads.map((t) => t.pubkey));
+  }
+
+  async function refreshProfiles(): Promise<void> {
+    profiles = await nostr.fetchProfiles(threads.map((t) => t.pubkey));
+    renderList();
   }
 
   function renderList(): void {
@@ -312,7 +360,7 @@ export async function renderBoard(root: HTMLElement, tag: string): Promise<void>
         : `
         <table class="thread-list">
           <thead>
-            <tr><th>Replies</th>${showScores ? '<th>Score</th>' : ''}<th>Subject</th><th class="col-author">Author</th><th>Bump</th></tr>
+            <tr><th>Replies</th>${showScores ? '<th>Score</th>' : ''}<th>Subject</th><th>Date</th></tr>
           </thead>
           <tbody>
             ${sorted
@@ -322,9 +370,11 @@ export async function renderBoard(root: HTMLElement, tag: string): Promise<void>
                   <tr>
                     <td class="num">${s?.replyCount ?? 0}</td>
                     ${showScores ? `<td class="num">${boardScoreHtml(voteScores.has(t.id) ? voteScores.get(t.id)! : null)}</td>` : ''}
-                    <td><a href="#/thread/${t.id}">${escapeHtml(truncate(threadTitle(t), 60))}</a></td>
-                    <td class="mono col-author">${escapeHtml(t.pubkey.slice(0, 8))}…</td>
-                    <td class="mono">${formatTime(s?.lastBump ?? t.created_at)}</td>
+                    <td class="col-subject">
+                      <a href="#/thread/${t.id}">${escapeHtml(truncate(threadTitle(t), 60))}</a>
+                      <div class="thread-author">${authorListHtml(profiles.get(t.pubkey), t.pubkey)}</div>
+                    </td>
+                    <td class="col-date">${threadDatesHtml(t.created_at, s?.lastBump ?? t.created_at)}</td>
                   </tr>
                 `;
               })
@@ -381,13 +431,17 @@ export async function renderBoard(root: HTMLElement, tag: string): Promise<void>
   if (threads.length > 0) {
     applyCachedBumpStats();
     applyCachedVoteScores();
+    applyCachedProfiles();
     renderList();
+    void refreshProfiles();
   }
 
   threads = await nostr.fetchBoardThreads(tag);
   applyCachedBumpStats();
   applyCachedVoteScores();
+  applyCachedProfiles();
   renderList();
+  void refreshProfiles();
   if (sort === 'bump') void refreshBumpStats();
 }
 

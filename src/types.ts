@@ -43,13 +43,9 @@ export interface AppSettings {
 export const DEFAULT_RELAYS = [
   'wss://relay.damus.io',
   'wss://nos.lol',
-  'wss://relay.primal.net',
   'wss://nostr.mom',
-  'wss://nostr.wine',
-  'wss://nostr21.com',
-  'wss://nostr.land',
-  'wss://thecitadel.nostr1.com',
-  'wss://relay.sovbit.host'
+  'wss://relay.primal.net',
+  'wss://thecitadel.nostr1.com'
 ];
 
 export const DEFAULT_MEDIA_UPLOAD_SERVER = 'https://nostr.build';

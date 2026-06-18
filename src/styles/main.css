@@ -1035,12 +1035,44 @@ body.media-player-open {
   background: #fafbff;
 }
 
+.thread-author {
+  margin-top: 2px;
+  font-size: 0.85em;
+  color: #707070;
+}
+
+.thread-author .name {
+  color: inherit;
+  text-decoration: none;
+}
+
+.thread-author .name:hover {
+  text-decoration: underline;
+}
+
+.thread-dates {
+  font-size: 0.85em;
+  line-height: 1.3;
+  white-space: nowrap;
+}
+
+.thread-date-line {
+  display: flex;
+  gap: 0.35em;
+  align-items: baseline;
+}
+
+.thread-date-line + .thread-date-line {
+  margin-top: 3px;
+}
+
+.thread-date-label {
+  color: #707070;
+  flex-shrink: 0;
+}
+
 @media (max-width: 600px) {
   .site-banner {
     height: 88px;
-  }
-
-  .thread-list .col-author {
-    display: none;
   }
 }
