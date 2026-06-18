@@ -6,8 +6,9 @@ import {
 } from 'nostr-tools';
 import { displayNameFromProfile } from './profiles';
 import { anonDisplayName, isAnonSessionPubkey, onIdentityChange } from './session-identity';
-import { getReadRelays } from './relays';
 import { ensureMuteList, filterMutedEvents, type MuteList } from './mute-list';
+import { relayQueryQueue } from './relay-queue';
+import { getReadRelays } from './relays';
 import { eventCache } from '../cache/event-cache';
 import { KIND, loadSettings, type ThreadStats } from '../types';
 import { normalizeVoteContent, reactionTargetId } from './votes';
@@ -80,24 +81,16 @@ class NostrClient {
     return filterMutedEvents(events, mutes);
   }
 
-  private async queryRelays(filters: Filter[]): Promise<Event[]> {
-    const key = JSON.stringify(filters);
+  private async querySingleFilter(filter: Filter): Promise<Event[]> {
+    const key = JSON.stringify(filter);
     const inflight = this.inflightQueries.get(key);
     if (inflight) return inflight;
 
-    const work = (async () => {
+    const work = relayQueryQueue.run(async () => {
       const relays = await getReadRelays();
-      const batches = await Promise.all(
-        filters.map((filter) =>
-          this.pool.querySync(relays, filter, { maxWait: RELAY_QUERY_MS }),
-        ),
-      );
-      const byId = new Map<string, Event>();
-      for (const batch of batches) {
-        for (const event of batch) byId.set(event.id, event);
-      }
-      return [...byId.values()];
-    })();
+      // One filter → all relays in parallel; next filter waits for this to finish.
+      return this.pool.querySync(relays, filter, { maxWait: RELAY_QUERY_MS });
+    });
 
     this.inflightQueries.set(key, work);
     try {
@@ -107,6 +100,15 @@ class NostrClient {
     }
   }
 
+  private async queryRelays(filters: Filter[]): Promise<Event[]> {
+    const byId = new Map<string, Event>();
+    for (const filter of filters) {
+      const batch = await this.querySingleFilter(filter);
+      for (const event of batch) byId.set(event.id, event);
+    }
+    return [...byId.values()];
+  }
+
   private async fetchFromRelays(filters: Filter[]): Promise<Event[]> {
     return this.queryRelays(filters);
   }
@@ -114,6 +116,25 @@ class NostrClient {
   private async applyMuteFilter(events: Event[]): Promise<Event[]> {
     const mutes = await this.getMuteList();
     return filterMutedEvents(events, mutes);
+  }
+
+  async fetchThreads(threadIds: string[]): Promise<Map<string, Event>> {
+    await eventCache.whenReady();
+    const unique = [...new Set(threadIds)];
+    const map = new Map<string, Event>();
+
+    for (const id of unique) {
+      const cached = eventCache.peek(id);
+      if (cached?.kind === KIND.THREAD) map.set(id, cached);
+    }
+
+    const missing = unique.filter((id) => !map.has(id));
+    for (const ids of chunkIds(missing, 50)) {
+      const events = await this.fetchEvents([{ ids, kinds: [KIND.THREAD], limit: ids.length }]);
+      for (const event of events) map.set(event.id, event);
+    }
+
+    return map;
   }
 
   async fetchThread(threadId: string): Promise<Event | null> {
@@ -164,12 +185,10 @@ class NostrClient {
     const fetchRelay = opts?.relay !== false;
     if (fetchRelay) {
       const chunks = chunkIds(ids, COMMENT_CHUNK);
-      const batches = await Promise.all(
-        chunks.map((chunk) =>
-          this.fetchFromRelays([{ kinds: [KIND.COMMENT], '#E': chunk, limit: 500 }]),
-        ),
-      );
-      for (const batch of batches) {
+      for (const chunk of chunks) {
+        const batch = await this.fetchFromRelays([
+          { kinds: [KIND.COMMENT], '#E': chunk, limit: 500 },
+        ]);
         for (const e of batch) byId.set(e.id, e);
       }
       eventCache.putMany([...byId.values()]);
@@ -199,19 +218,15 @@ class NostrClient {
     const fetchRelay = opts?.relay !== false;
     if (fetchRelay) {
       const chunks = chunkIds(ids, REACTION_CHUNK);
-      const batches = await Promise.all(
-        chunks.map((chunk) =>
-          this.fetchFromRelays([
-            {
-              kinds: [KIND.REACTION],
-              '#e': chunk,
-              limit: 300,
-              ...(opts?.since != null ? { since: opts.since } : {}),
-            },
-          ]),
-        ),
-      );
-      for (const batch of batches) {
+      for (const chunk of chunks) {
+        const batch = await this.fetchFromRelays([
+          {
+            kinds: [KIND.REACTION],
+            '#e': chunk,
+            limit: 300,
+            ...(opts?.since != null ? { since: opts.since } : {}),
+          },
+        ]);
         for (const r of batch) {
           if (reactionTargetId(r, idSet)) byId.set(r.id, r);
         }

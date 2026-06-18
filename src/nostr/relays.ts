@@ -1,5 +1,6 @@
 import { type Event, SimplePool } from 'nostr-tools';
 import { DEFAULT_RELAYS, KIND, loadSettings } from '../types';
+import { relayQueryQueue } from './relay-queue';
 import { getActivePubkey, resolveSigningIdentity, usesExtensionIdentity } from './session-identity';
 
 export interface RelayInfo {
@@ -106,7 +107,9 @@ async function fetchKindEvents(
 ): Promise<Event | null> {
   const pool = new SimplePool();
   try {
-    const events = await pool.querySync(relays, { kinds: [kind], authors: [pubkey], limit: 3 });
+    const events = await relayQueryQueue.run(() =>
+      pool.querySync(relays, { kinds: [kind], authors: [pubkey], limit: 3 }),
+    );
     return latestEvent(events);
   } finally {
     pool.close(relays);
@@ -133,10 +136,8 @@ export async function ensureUserRelayPrefs(): Promise<UserRelayPrefs | null> {
   if (cachedPrefs?.pubkey === pubkey) return cachedPrefs;
 
   const relays = bootstrapRelays();
-  const [lists, blocked] = await Promise.all([
-    fetchRelayLists(pubkey, relays),
-    fetchBlockedRelays(pubkey, relays),
-  ]);
+  const lists = await fetchRelayLists(pubkey, relays);
+  const blocked = await fetchBlockedRelays(pubkey, relays);
 
   cachedPrefs = {
     pubkey,

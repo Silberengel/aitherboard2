@@ -1,7 +1,8 @@
-import type { Event } from 'nostr-tools';
+import type { Event, Filter } from 'nostr-tools';
 import { SimplePool } from 'nostr-tools';
 import { eventCache } from '../cache/event-cache';
 import { getReadRelays } from './relays';
+import { relayQueryQueue } from './relay-queue';
 import { getActivePubkey, resolveSigningIdentity, usesExtensionIdentity } from './session-identity';
 import { KIND } from '../types';
 
@@ -57,15 +58,18 @@ function applyDeletionEvent(deletion: Event): number {
 async function fetchDeletionEvents(relays: string[], pubkey: string): Promise<Event[]> {
   const pool = new SimplePool();
   try {
-    const batches = await Promise.all([
-      pool.querySync(relays, { kinds: [KIND.EVENT_DELETION], authors: [pubkey], limit: 500 }),
-      pool.querySync(relays, { kinds: [KIND.EVENT_DELETION], '#k': [String(KIND.THREAD)], limit: 500 }),
-      pool.querySync(relays, {
-        kinds: [KIND.EVENT_DELETION],
-        '#k': [String(KIND.COMMENT)],
-        limit: 500,
-      }),
-    ]);
+    const filters: Filter[] = [
+      { kinds: [KIND.EVENT_DELETION], authors: [pubkey], limit: 500 },
+      { kinds: [KIND.EVENT_DELETION], '#k': [String(KIND.THREAD)], limit: 500 },
+      { kinds: [KIND.EVENT_DELETION], '#k': [String(KIND.COMMENT)], limit: 500 },
+    ];
+
+    const batches: Event[][] = [];
+    for (const filter of filters) {
+      batches.push(
+        await relayQueryQueue.run(() => pool.querySync(relays, filter, { maxWait: 5000 })),
+      );
+    }
 
     const byId = new Map<string, Event>();
     for (const batch of batches) {

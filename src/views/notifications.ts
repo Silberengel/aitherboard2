@@ -333,9 +333,8 @@ export async function renderNotifications(root: HTMLElement): Promise<void> {
       if (gen !== notificationsRenderGen) return;
 
       const threadIds = [...new Set(items.map((i) => i.threadId))];
-      const threadEvents = await Promise.all(threadIds.map((id) => nostr.fetchThread(id)));
+      const threads = await nostr.fetchThreads(threadIds);
       if (gen !== notificationsRenderGen) return;
-      const threads = new Map(threadEvents.filter((t): t is Event => !!t).map((t) => [t.id, t]));
 
       const postItems = items.filter((i) => i.kind !== 'vote');
       const postEvents = postItems.map((i) => i.event);

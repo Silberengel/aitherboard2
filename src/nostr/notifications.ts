@@ -83,23 +83,27 @@ function mergeById(...lists: Event[][]): Event[] {
   return [...byId.values()];
 }
 
-async function fetchByFilters(filters: Filter[]): Promise<Event[]> {
-  const cachedMatches: Event[] = [];
-  for (const filter of filters) {
-    let events: Event[] = [];
-    if (filter.kinds?.length === 1 && filter.kinds[0] === KIND.THREAD) {
-      events = eventCache.getByKind(KIND.THREAD);
-    } else if (filter.kinds?.length === 1 && filter.kinds[0] === KIND.COMMENT) {
-      events = eventCache.getByKind(KIND.COMMENT);
-    } else if (filter.kinds?.length === 1 && filter.kinds[0] === KIND.REACTION) {
-      events = eventCache.getByKind(KIND.REACTION);
-    }
-    if (filter.since != null) events = filterRecent(events, filter.since);
-    cachedMatches.push(...events);
+async function fetchByFilter(filter: Filter): Promise<Event[]> {
+  let cached: Event[] = [];
+  if (filter.kinds?.length === 1 && filter.kinds[0] === KIND.THREAD) {
+    cached = eventCache.getByKind(KIND.THREAD);
+  } else if (filter.kinds?.length === 1 && filter.kinds[0] === KIND.COMMENT) {
+    cached = eventCache.getByKind(KIND.COMMENT);
+  } else if (filter.kinds?.length === 1 && filter.kinds[0] === KIND.REACTION) {
+    cached = eventCache.getByKind(KIND.REACTION);
   }
+  if (filter.since != null) cached = filterRecent(cached, filter.since);
 
-  const fresh = await nostr.fetchEvents(filters);
-  return mergeById(cachedMatches, fresh);
+  const fresh = await nostr.fetchEvents([filter]);
+  return mergeById(cached, fresh);
+}
+
+async function fetchByFilters(filters: Filter[]): Promise<Event[]> {
+  const lists: Event[][] = [];
+  for (const filter of filters) {
+    lists.push(await fetchByFilter(filter));
+  }
+  return mergeById(...lists);
 }
 
 async function ensureThreadKinds(threadIds: Iterable<string>, threadKindCache: Map<string, number>): Promise<void> {
@@ -148,17 +152,19 @@ export async function fetchNotifications(
   await eventCache.whenReady();
   const since = notificationSinceForAge(age);
 
-  const [userThreads, userCommentsRaw, mentionComments, mentionFromCache] = await Promise.all([
-    fetchByFilters([{ kinds: [KIND.THREAD], authors: [viewerPubkey], limit: USER_POST_LIMIT }]),
-    fetchByFilters([{ kinds: [KIND.COMMENT], authors: [viewerPubkey], limit: USER_POST_LIMIT }]),
-    fetchByFilters([{ kinds: [KIND.COMMENT], '#p': [viewerPubkey], limit: INBOX_LIMIT, since }]),
-    Promise.resolve(
-      filterRecent(
-        eventCache.getByKind(KIND.COMMENT).filter((e) => hasPTag(e, viewerPubkey)),
-        since,
-      ),
-    ),
+  const userThreads = await fetchByFilters([
+    { kinds: [KIND.THREAD], authors: [viewerPubkey], limit: USER_POST_LIMIT },
   ]);
+  const userCommentsRaw = await fetchByFilters([
+    { kinds: [KIND.COMMENT], authors: [viewerPubkey], limit: USER_POST_LIMIT },
+  ]);
+  const mentionComments = await fetchByFilters([
+    { kinds: [KIND.COMMENT], '#p': [viewerPubkey], limit: INBOX_LIMIT, since },
+  ]);
+  const mentionFromCache = filterRecent(
+    eventCache.getByKind(KIND.COMMENT).filter((e) => hasPTag(e, viewerPubkey)),
+    since,
+  );
 
   const threadKindCache = new Map<string, number>();
   for (const thread of userThreads) threadKindCache.set(thread.id, KIND.THREAD);
