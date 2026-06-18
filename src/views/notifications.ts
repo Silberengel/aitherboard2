@@ -28,6 +28,7 @@ import {
 } from '../types';
 import { bindVoteButtons, tallyForPost, voteButtonsHtml } from './vote-ui';
 import { bindThreadInteractions } from './thread-ui';
+import { bindCopyNeventButtons, copyNeventButtonHtml } from './event-copy';
 import { bindMediaAttach, clearMediaAttach, isFormUploading, mediaAttachHtml } from './media-attach';
 import { bindMentionAutocomplete } from './mention-autocomplete';
 
@@ -56,6 +57,7 @@ function renderPostHeader(
         ${authorBadgeHtml(profiles.get(event.pubkey), event.pubkey)}
         <span class="mono">${formatTime(event.created_at)}</span>
         ${postIdButton(event.id)}
+        ${copyNeventButtonHtml(event.id)}
         ${parentId ? `<a class="parent-ref" href="${escapeHtml(threadUrl(parentId))}">&gt;&gt;thread</a>` : ''}
       </div>
     </div>
@@ -86,6 +88,7 @@ function renderVoteNotification(
         <span class="vote-indicator mono">${normalizeVoteContent(item.event.content) === '+' ? '▲' : '▼'}</span>
         ${authorBadgeHtml(profiles.get(item.event.pubkey), item.event.pubkey)}
         <span class="mono">${formatTime(item.event.created_at)}</span>
+        ${copyNeventButtonHtml(item.event.id)}
       </div>
       <p class="notification-vote-context muted">
         ${escapeHtml(voteLabel(item.event))} ${targetLabel} in
@@ -380,6 +383,7 @@ export async function renderNotifications(root: HTMLElement): Promise<void> {
 
       bindVoteButtons(panel, voteTargets, reactionsByTarget, postIdSet);
       bindThreadInteractions(panel);
+      bindCopyNeventButtons(panel);
       bindNotificationsReply(panel, items, threads, () => {
         void loadList(age);
       });

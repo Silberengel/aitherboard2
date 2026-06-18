@@ -27,6 +27,7 @@ import {
   type ReplyTarget,
 } from './forms';
 import { bindThreadInteractions } from './thread-ui';
+import { bindCopyNeventButtons, copyNeventButtonHtml } from './event-copy';
 import { bindVoteButtons, boardScoreHtml, tallyForPost, voteButtonsHtml } from './vote-ui';
 
 const PINNED_BOARDS = ['general', 'nostr'];
@@ -252,15 +253,6 @@ function authorListHtml(profile: Event | undefined, pubkey: string): string {
   return `<a class="name" href="${escapeHtml(jumbleUserUrl(npub))}" target="_blank" rel="noopener noreferrer" title="${escapeHtml(name)}">${escapeHtml(short)}</a>`;
 }
 
-function threadDatesHtml(createdAt: number, lastBump: number): string {
-  return `
-    <div class="thread-dates">
-      <div class="thread-date-line mono" title="Created">${escapeHtml(formatTime(createdAt))}</div>
-      <div class="thread-date-line mono" title="Bumped">${escapeHtml(formatTime(lastBump))}</div>
-    </div>
-  `;
-}
-
 function postIdButton(eventId: string): string {
   return `<button type="button" class="post-id mono" data-reply-to="${escapeHtml(eventId)}" title="Reply to this event">${escapeHtml(shortId(eventId))}</button>`;
 }
@@ -282,6 +274,7 @@ function renderPostHeader(
         ${authorBadgeHtml(profiles.get(event.pubkey), event.pubkey)}
         <span class="mono">${formatTime(event.created_at)}</span>
         ${postIdButton(event.id)}
+        ${copyNeventButtonHtml(event.id)}
         ${parentId ? parentRefHtml(parentId) : ''}
       </div>
     </div>
@@ -431,9 +424,10 @@ export async function renderBoard(root: HTMLElement, tag: string): Promise<void>
       (sorted.length === 0
         ? '<p class="muted">No threads in this period. Be the first.</p>'
         : `
+        <div class="table-wrap">
         <table class="thread-list">
           <thead>
-            <tr><th>Replies</th>${showScores ? '<th>Score</th>' : ''}<th>Subject</th><th>Date</th></tr>
+            <tr><th>Replies</th>${showScores ? '<th>Score</th>' : ''}<th>Subject</th></tr>
           </thead>
           <tbody>
             ${sorted
@@ -449,13 +443,13 @@ export async function renderBoard(root: HTMLElement, tag: string): Promise<void>
                       <a href="#/thread/${t.id}">${escapeHtml(truncate(threadTitle(t), 60))}</a>
                       <div class="thread-author">${authorListHtml(profiles.get(t.pubkey), t.pubkey)}</div>
                     </td>
-                    <td class="col-date">${threadDatesHtml(t.created_at, s?.lastBump ?? t.created_at)}</td>
                   </tr>
                 `;
               })
               .join('')}
           </tbody>
         </table>
+        </div>
       `);
 
     if (showNewForm) {
@@ -690,6 +684,7 @@ export async function renderThread(root: HTMLElement, id: string, scrollToPostId
       navigate({ page: 'thread', id });
     });
     bindThreadInteractions(main);
+    bindCopyNeventButtons(main);
 
     if (scrollToPostId) {
       requestAnimationFrame(() => {

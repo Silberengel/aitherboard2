@@ -9,6 +9,7 @@
 html {
   font-size: 13px;
   --media-max-width: 400px;
+  overflow-x: clip;
 }
 
 body {
@@ -18,21 +19,27 @@ body {
   color: #000;
   line-height: 1.4;
   min-height: 100vh;
+  overflow-x: clip;
+  max-width: 100%;
 }
 
 .site-shell {
   display: flex;
   flex-direction: column;
+  width: 100%;
   max-width: 960px;
   min-height: 100dvh;
   margin: 0 auto;
   padding: 8px;
   padding-bottom: 2.5rem;
+  overflow-x: clip;
 }
 
 #app {
   flex: 1 1 auto;
   min-width: 0;
+  max-width: 100%;
+  position: relative;
 }
 
 .site-banner {
@@ -146,8 +153,9 @@ a:hover {
   text-decoration: underline;
 }
 
-#app {
-  position: relative;
+main {
+  min-width: 0;
+  max-width: 100%;
 }
 
 .site-header {
@@ -155,6 +163,9 @@ a:hover {
   border: 1px solid #b7c5d9;
   padding: 8px 12px;
   margin-bottom: 8px;
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
 }
 
 .site-header.compact h1 {
@@ -224,6 +235,9 @@ a:hover {
   background: #fff;
   border: 1px solid #b7c5d9;
   padding: 8px;
+  min-width: 0;
+  max-width: 100%;
+  overflow-x: clip;
 }
 
 .toolbar {
@@ -387,6 +401,19 @@ a:hover {
 table {
   width: 100%;
   border-collapse: collapse;
+  table-layout: fixed;
+}
+
+.table-wrap {
+  max-width: 100%;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
+.col-subject {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 th,
@@ -422,6 +449,8 @@ th {
 .breadcrumb {
   margin: 0;
   font-size: 0.92rem;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .site-header .breadcrumb {
@@ -440,9 +469,11 @@ th {
   background: #f6f6f6;
   border: 1px solid #d9d9d9;
   display: grid;
-  grid-template-columns: auto 1fr;
+  grid-template-columns: auto minmax(0, 1fr);
   column-gap: 10px;
   align-items: start;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .post.op {
@@ -544,6 +575,8 @@ th {
   margin-bottom: 4px;
   font-size: 0.92rem;
   grid-column: 2;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .post-meta .name {
@@ -572,10 +605,16 @@ th {
   margin: 4px 0 8px;
   font-size: 1.1rem;
   grid-column: 2;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .post-body {
   word-break: break-word;
+  overflow-wrap: anywhere;
+  min-width: 0;
+  max-width: 100%;
   grid-column: 2;
 }
 
@@ -637,7 +676,11 @@ th {
 .post-body pre {
   margin: 0.6em 0;
   padding: 8px;
+  max-width: 100%;
   overflow-x: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+  overflow-wrap: anywhere;
   background: #f4f4f4;
   border: 1px solid #ccc;
 }
@@ -663,6 +706,8 @@ th {
   border-collapse: collapse;
   margin: 0.6em 0;
   max-width: 100%;
+  display: block;
+  overflow-x: auto;
 }
 
 .post-body th,
@@ -896,6 +941,8 @@ article.post.is-unread {
   padding: 8px;
   background: #fff;
   border: 1px solid #d9d9d9;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .notification-vote-head {
@@ -922,6 +969,10 @@ article.post.is-unread {
   background: #f6f6f6;
   border-left: 3px solid #b7c5d9;
   font-size: 0.92rem;
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .notification-target-preview :first-child {
@@ -946,6 +997,32 @@ article.post.is-unread {
 .post-meta .post-id:hover {
   color: #117743;
   text-decoration: underline;
+}
+
+.copy-nevent-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0 2px;
+  margin: 0;
+  border: none;
+  background: none;
+  color: #707070;
+  cursor: pointer;
+  vertical-align: middle;
+  line-height: 1;
+}
+
+.copy-nevent-btn:hover {
+  color: #34345c;
+}
+
+.copy-nevent-btn.copy-nevent-btn-copied {
+  color: #117743;
+}
+
+.icon-copy {
+  display: block;
 }
 
 .post-meta .parent-ref {
@@ -1056,16 +1133,21 @@ article.post.is-unread {
   border: 1px solid #b7c5d9;
   padding: 8px;
   margin-bottom: 12px;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .compose-form h3 {
   margin: 0 0 8px;
   font-size: 0.95rem;
   color: #34345c;
+  overflow-wrap: anywhere;
 }
 
 .form-row {
   margin-bottom: 8px;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .mention-field {
@@ -1130,6 +1212,9 @@ article.post.is-unread {
 .form-row input[type='text'],
 .form-row textarea {
   width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
   font: inherit;
   padding: 4px 6px;
   border: 1px solid #aaa;
@@ -1289,18 +1374,62 @@ article.post.is-unread {
   text-decoration: underline;
 }
 
-.thread-dates {
-  font-size: 0.85em;
-  line-height: 1.3;
-  white-space: nowrap;
-}
-
-.thread-date-line + .thread-date-line {
-  margin-top: 3px;
-}
-
 @media (max-width: 600px) {
+  html {
+    font-size: 12px;
+  }
+
+  .site-shell {
+    padding: 4px;
+    padding-bottom: 2.5rem;
+  }
+
   .site-banner {
     height: 88px;
+  }
+
+  .site-header {
+    padding: 6px 8px;
+  }
+
+  .panel {
+    padding: 6px;
+  }
+
+  .home-boards-panel {
+    padding: 8px 10px;
+  }
+
+  .board-grid {
+    grid-template-columns: repeat(auto-fill, minmax(7.5rem, 1fr));
+  }
+
+  .toolbar {
+    gap: 6px;
+  }
+
+  .toolbar .btn {
+    margin-left: 0;
+  }
+
+  .post {
+    padding: 6px;
+    column-gap: 6px;
+  }
+
+  .num {
+    width: 2.75rem;
+    padding: 4px 2px;
+  }
+
+  th,
+  td {
+    padding: 4px 4px;
+  }
+
+  .site-footer {
+    width: calc(100vw - 8px);
+    padding: 6px 8px;
+    font-size: 0.8rem;
   }
 }
