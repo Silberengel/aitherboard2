@@ -3,21 +3,28 @@ import { publishEventDeletion, publishVote } from '../nostr/publish';
 import { getActivePubkey, resolveSigningIdentity } from '../nostr/session-identity';
 import {
   computeVoteTally,
+  formatVoteScore,
+  voteScore,
   type VoteContent,
   type VoteTally,
 } from '../nostr/votes';
 import { escapeHtml } from '../types';
 
+function scoreClass(score: number): string {
+  if (score > 0) return ' positive';
+  if (score < 0) return ' negative';
+  return '';
+}
+
 export function voteButtonsHtml(eventId: string, tally: VoteTally): string {
   const upActive = tally.userVote === '+' ? ' active' : '';
   const downActive = tally.userVote === '-' ? ' active' : '';
+  const score = voteScore(tally);
 
   return `
     <div class="post-votes" id="votes-${escapeHtml(eventId)}" data-vote-for="${escapeHtml(eventId)}">
       <button type="button" class="vote-btn vote-up${upActive}" data-vote="+" aria-label="Upvote" title="Upvote">▲</button>
-      <span class="vote-counts" aria-live="polite">
-        <span class="vote-up-count">${tally.upvotes}</span><span class="vote-sep">/</span><span class="vote-down-count">${tally.downvotes}</span>
-      </span>
+      <span class="vote-score${scoreClass(score)}" aria-live="polite" title="${tally.upvotes} up, ${tally.downvotes} down">${formatVoteScore(score)}</span>
       <button type="button" class="vote-btn vote-down${downActive}" data-vote="-" aria-label="Downvote" title="Downvote">▼</button>
     </div>
   `;
@@ -37,12 +44,17 @@ function refreshVoteBox(
   if (!box) return;
 
   const tally = computeVoteTally(reactions, getActivePubkey(), eventId, knownIds);
+  const score = voteScore(tally);
   box.querySelector('.vote-up')?.classList.toggle('active', tally.userVote === '+');
   box.querySelector('.vote-down')?.classList.toggle('active', tally.userVote === '-');
-  const upEl = box.querySelector('.vote-up-count');
-  const downEl = box.querySelector('.vote-down-count');
-  if (upEl) upEl.textContent = String(tally.upvotes);
-  if (downEl) downEl.textContent = String(tally.downvotes);
+  const scoreEl = box.querySelector('.vote-score');
+  if (scoreEl) {
+    scoreEl.textContent = formatVoteScore(score);
+    scoreEl.classList.remove('positive', 'negative');
+    if (score > 0) scoreEl.classList.add('positive');
+    else if (score < 0) scoreEl.classList.add('negative');
+    scoreEl.setAttribute('title', `${tally.upvotes} up, ${tally.downvotes} down`);
+  }
 }
 
 export function bindVoteButtons(
@@ -123,4 +135,10 @@ export function tallyForPost(
 ): VoteTally {
   const reactions = reactionsByTarget.get(eventId) ?? [];
   return computeVoteTally(reactions, viewerPubkey, eventId, knownIds);
+}
+
+export function boardScoreHtml(score: number | null): string {
+  if (score == null) return '<span class="muted">…</span>';
+  const cls = score > 0 ? ' thread-score positive' : score < 0 ? ' thread-score negative' : ' thread-score';
+  return `<span class="${cls.trim()}">${escapeHtml(formatVoteScore(score))}</span>`;
 }

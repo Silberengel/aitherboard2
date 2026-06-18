@@ -75,6 +75,16 @@ export function computeVoteTally(
   return { upvotes, downvotes, userVote, userReactionId };
 }
 
+/** Net score (Reddit-style points). */
+export function voteScore(tally: VoteTally): number {
+  return tally.upvotes - tally.downvotes;
+}
+
+export function formatVoteScore(score: number): string {
+  if (score > 0) return `+${score}`;
+  return String(score);
+}
+
 export function indexReactionsByTarget(
   reactions: Event[],
   knownIds: Set<string>,

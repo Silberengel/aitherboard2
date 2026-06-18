@@ -213,6 +213,11 @@ a:hover {
   font-weight: bold;
 }
 
+.toolbar-sep {
+  color: #888;
+  margin: 0 2px;
+}
+
 .btn {
   margin-left: auto;
   background: #d6daf0 !important;
@@ -334,6 +339,36 @@ th {
   font-weight: bold;
   line-height: 1.2;
   color: #34345c;
+}
+
+.vote-score {
+  font-size: 0.8rem;
+  font-weight: bold;
+  line-height: 1.2;
+  min-width: 1.4em;
+  text-align: center;
+  color: #34345c;
+}
+
+.vote-score.positive {
+  color: #c45c00;
+}
+
+.vote-score.negative {
+  color: #5a6a9a;
+}
+
+.thread-score {
+  font-weight: bold;
+  font-variant-numeric: tabular-nums;
+}
+
+.thread-score.positive {
+  color: #c45c00;
+}
+
+.thread-score.negative {
+  color: #5a6a9a;
 }
 
 .vote-sep {
@@ -1005,8 +1040,7 @@ body.media-player-open {
     height: 88px;
   }
 
-  .thread-list th:nth-child(3),
-  .thread-list td:nth-child(3) {
+  .thread-list .col-author {
     display: none;
   }
 }

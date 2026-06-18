@@ -14,7 +14,9 @@ export const KIND = {
   MUTE_LIST: 10000,
 } as const;
 
-export type SortMode = 'bump' | 'new';
+export type SortMode = 'bump' | 'new' | 'top';
+
+export type ReplySortMode = 'old' | 'top';
 
 export interface BoardInfo {
   tag: string;

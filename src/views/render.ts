@@ -8,9 +8,9 @@ import { nostr } from '../nostr/client';
 import { jumbleUserUrl } from '../nostr/jumble-links';
 import { nip05FromProfile } from '../nostr/profiles';
 import { getActivePubkey } from '../nostr/session-identity';
-import { indexReactionsByTarget } from '../nostr/votes';
+import { indexReactionsByTarget, voteScore } from '../nostr/votes';
 import { navigate } from '../router';
-import { escapeHtml, formatTime, shortId, truncate } from '../types';
+import { escapeHtml, formatTime, shortId, threadTitle, truncate, type ReplySortMode, KIND } from '../types';
 import {
   bindNewThreadForm,
   bindReplyForm,
@@ -19,7 +19,48 @@ import {
   type ReplyTarget,
 } from './forms';
 import { bindThreadInteractions } from './thread-ui';
-import { bindVoteButtons, tallyForPost, voteButtonsHtml } from './vote-ui';
+import { bindVoteButtons, boardScoreHtml, tallyForPost, voteButtonsHtml } from './vote-ui';
+
+function boardThreadScores(
+  threads: Event[],
+  reactionsByTarget: Map<string, Event[]>,
+  postIdSet: Set<string>,
+): Map<string, number> {
+  const scores = new Map<string, number>();
+  for (const thread of threads.slice(0, 50)) {
+    scores.set(
+      thread.id,
+      voteScore(tallyForPost(reactionsByTarget, thread.id, postIdSet, '')),
+    );
+  }
+  return scores;
+}
+
+function cachedBoardVoteScores(threads: Event[]): Map<string, number> {
+  const ids = threads.slice(0, 50).map((t) => t.id);
+  const postIdSet = new Set(ids);
+  const reactions = eventCache
+    .getByKind(KIND.REACTION)
+    .filter((r) => indexReactionsByTarget([r], postIdSet).size > 0);
+  return boardThreadScores(threads, indexReactionsByTarget(reactions, postIdSet), postIdSet);
+}
+
+function sortCommentsForDisplay(
+  comments: Event[],
+  mode: ReplySortMode,
+  reactionsByTarget: Map<string, Event[]>,
+  postIdSet: Set<string>,
+): Event[] {
+  if (mode === 'old') {
+    return [...comments].sort((a, b) => a.created_at - b.created_at);
+  }
+  return [...comments].sort((a, b) => {
+    const sa = voteScore(tallyForPost(reactionsByTarget, a.id, postIdSet, ''));
+    const sb = voteScore(tallyForPost(reactionsByTarget, b.id, postIdSet, ''));
+    if (sb !== sa) return sb - sa;
+    return b.created_at - a.created_at;
+  });
+}
 
 export async function renderHome(root: HTMLElement): Promise<void> {
   root.innerHTML = `
@@ -164,8 +205,7 @@ function renderCommentsFlatHtml(
   postIdSet: Set<string>,
   viewerPubkey: string,
 ): string {
-  const sorted = [...comments].sort((a, b) => a.created_at - b.created_at);
-  return sorted
+  return comments
     .map(
       (c) => `
         <article class="post reply" id="post-${escapeHtml(c.id)}">
@@ -193,6 +233,7 @@ export async function renderBoard(root: HTMLElement, tag: string): Promise<void>
           <span>Sort:</span>
           <button type="button" data-sort="bump" class="active">Bump order</button>
           <button type="button" data-sort="new">Newest</button>
+          <button type="button" data-sort="top">Top</button>
           <button type="button" id="new-thread-btn" class="btn">New thread</button>
         </div>
         <div id="board-list"><p class="muted">Loading threads…</p></div>
@@ -204,13 +245,16 @@ export async function renderBoard(root: HTMLElement, tag: string): Promise<void>
   const listEl = panel.querySelector('#board-list')!;
   const bumpBtn = panel.querySelector<HTMLButtonElement>('[data-sort="bump"]')!;
   const newBtn = panel.querySelector<HTMLButtonElement>('[data-sort="new"]')!;
+  const topBtn = panel.querySelector<HTMLButtonElement>('[data-sort="top"]')!;
   const newThreadBtn = panel.querySelector<HTMLButtonElement>('#new-thread-btn')!;
 
-  let sort: 'bump' | 'new' = 'bump';
+  let sort: 'bump' | 'new' | 'top' = 'bump';
   let showNewForm = false;
   let threads: Awaited<ReturnType<typeof nostr.fetchBoardThreads>> = [];
   let stats = new Map<string, { replyCount: number; lastBump: number }>();
+  let voteScores = new Map<string, number>();
   let bumpStatsLoaded = false;
+  let voteScoresLoaded = false;
 
   async function refreshBumpStats(): Promise<void> {
     const comments = await nostr.fetchCommentsForThreads(
@@ -228,18 +272,40 @@ export async function renderBoard(root: HTMLElement, tag: string): Promise<void>
     stats = nostr.computeThreadStats(threads, cachedComments);
   }
 
+  async function refreshVoteScores(): Promise<void> {
+    const ids = threads.slice(0, 50).map((t) => t.id);
+    const postIdSet = new Set(ids);
+    const reactions = await nostr.fetchReactionsForEvents(ids);
+    voteScores = boardThreadScores(threads, indexReactionsByTarget(reactions, postIdSet), postIdSet);
+    voteScoresLoaded = true;
+    renderList();
+  }
+
+  function applyCachedVoteScores(): void {
+    voteScores = cachedBoardVoteScores(threads);
+  }
+
   function renderList(): void {
     bumpBtn.classList.toggle('active', sort === 'bump');
     newBtn.classList.toggle('active', sort === 'new');
+    topBtn.classList.toggle('active', sort === 'top');
     newThreadBtn.textContent = showNewForm ? 'Hide form' : 'New thread';
 
     const scrollY = window.scrollY;
     const sorted = [...threads].sort((a, b) => {
       if (sort === 'new') return b.created_at - a.created_at;
+      if (sort === 'top') {
+        const sa = voteScores.get(a.id) ?? 0;
+        const sb = voteScores.get(b.id) ?? 0;
+        if (sb !== sa) return sb - sa;
+        return b.created_at - a.created_at;
+      }
       const sa = stats.get(a.id)?.lastBump ?? a.created_at;
       const sb = stats.get(b.id)?.lastBump ?? b.created_at;
       return sb - sa;
     });
+
+    const showScores = voteScoresLoaded || voteScores.size > 0;
 
     listEl.innerHTML =
       (showNewForm ? newThreadFormHtml(tag) : '') +
@@ -248,7 +314,7 @@ export async function renderBoard(root: HTMLElement, tag: string): Promise<void>
         : `
         <table class="thread-list">
           <thead>
-            <tr><th>Replies</th><th>Subject</th><th>Author</th><th>Bump</th></tr>
+            <tr><th>Replies</th>${showScores ? '<th>Score</th>' : ''}<th>Subject</th><th class="col-author">Author</th><th>Bump</th></tr>
           </thead>
           <tbody>
             ${sorted
@@ -257,8 +323,9 @@ export async function renderBoard(root: HTMLElement, tag: string): Promise<void>
                 return `
                   <tr>
                     <td class="num">${s?.replyCount ?? 0}</td>
+                    ${showScores ? `<td class="num">${boardScoreHtml(voteScores.has(t.id) ? voteScores.get(t.id)! : null)}</td>` : ''}
                     <td><a href="#/thread/${t.id}">${escapeHtml(truncate(threadTitle(t), 60))}</a></td>
-                    <td class="mono">${escapeHtml(t.pubkey.slice(0, 8))}…</td>
+                    <td class="mono col-author">${escapeHtml(t.pubkey.slice(0, 8))}…</td>
                     <td class="mono">${formatTime(s?.lastBump ?? t.created_at)}</td>
                   </tr>
                 `;
@@ -298,6 +365,14 @@ export async function renderBoard(root: HTMLElement, tag: string): Promise<void>
     renderList();
   });
 
+  topBtn.addEventListener('click', (e) => {
+    e.preventDefault();
+    if (sort === 'top') return;
+    sort = 'top';
+    renderList();
+    if (!voteScoresLoaded) void refreshVoteScores();
+  });
+
   newThreadBtn.addEventListener('click', (e) => {
     e.preventDefault();
     showNewForm = !showNewForm;
@@ -306,8 +381,10 @@ export async function renderBoard(root: HTMLElement, tag: string): Promise<void>
 
   threads = await nostr.fetchBoardThreads(tag);
   applyCachedBumpStats();
+  applyCachedVoteScores();
   renderList();
   if (sort === 'bump') void refreshBumpStats();
+  void refreshVoteScores();
 }
 
 export async function renderThread(root: HTMLElement, id: string): Promise<void> {
@@ -383,14 +460,56 @@ export async function renderThread(root: HTMLElement, id: string): Promise<void>
       <section class="panel replies">
         <div class="toolbar">
           <span>${comments.length} ${comments.length === 1 ? 'reply' : 'replies'}</span>
+          <span class="toolbar-sep">·</span>
+          <span>Sort:</span>
+          <button type="button" data-reply-sort="old" class="active">Old</button>
+          <button type="button" data-reply-sort="top">Top</button>
         </div>
         ${replyFormHtml()}
-        ${renderCommentsFlatHtml(comments, id, profiles, bodies, reactionsByTarget, postIdSet, viewerPubkey)}
+        <div id="reply-list"></div>
       </section>
     `;
 
     const voteTargets = new Map<string, Event>([[thread.id, thread]]);
     for (const comment of comments) voteTargets.set(comment.id, comment);
+
+    let replySort: ReplySortMode = 'old';
+    const oldReplyBtn = main.querySelector<HTMLButtonElement>('[data-reply-sort="old"]')!;
+    const topReplyBtn = main.querySelector<HTMLButtonElement>('[data-reply-sort="top"]')!;
+    const replyListEl = main.querySelector('#reply-list')!;
+
+    function renderReplyList(): void {
+      oldReplyBtn.classList.toggle('active', replySort === 'old');
+      topReplyBtn.classList.toggle('active', replySort === 'top');
+      const sorted = sortCommentsForDisplay(comments, replySort, reactionsByTarget, postIdSet);
+      replyListEl.innerHTML = renderCommentsFlatHtml(
+        sorted,
+        id,
+        profiles,
+        bodies,
+        reactionsByTarget,
+        postIdSet,
+        viewerPubkey,
+      );
+      bindVoteButtons(main, voteTargets, reactionsByTarget, postIdSet);
+      bindThreadInteractions(main);
+    }
+
+    oldReplyBtn.addEventListener('click', (e) => {
+      e.preventDefault();
+      if (replySort === 'old') return;
+      replySort = 'old';
+      renderReplyList();
+    });
+
+    topReplyBtn.addEventListener('click', (e) => {
+      e.preventDefault();
+      if (replySort === 'top') return;
+      replySort = 'top';
+      renderReplyList();
+    });
+
+    renderReplyList();
     bindVoteButtons(main, voteTargets, reactionsByTarget, postIdSet);
 
     bindReplyForm(main, thread, replyTargets, () => {
@@ -400,12 +519,4 @@ export async function renderThread(root: HTMLElement, id: string): Promise<void>
   } catch (err) {
     main.innerHTML = `<p class="error">Failed to load: ${escapeHtml(String(err))}</p>`;
   }
-}
-
-function threadTitle(event: { content: string; tags: string[][] }): string {
-  const title =
-    event.tags.find((t) => t[0] === 'title' && t[1])?.[1] ??
-    event.tags.find((t) => t[0] === 'subject' && t[1])?.[1];
-  if (title) return title;
-  return event.content.trim().replace(/\s+/g, ' ').slice(0, 80) || '(no title)';
 }
