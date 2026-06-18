@@ -7,11 +7,11 @@ import { jumbleUserUrl } from '../nostr/jumble-links';
 import {
   fetchNotifications,
   loadNotificationAge,
-  NOTIFICATION_AGE_OPTIONS,
   saveNotificationAge,
   type NotificationAge,
   type NotificationItem,
 } from '../nostr/notifications';
+import { queryAgeSelectHtml, QUERY_AGE_OPTIONS } from '../nostr/query-age';
 import { publishComment } from '../nostr/publish';
 import { getActivePubkey, resolveSigningIdentity } from '../nostr/session-identity';
 import { indexReactionsByTarget, normalizeVoteContent } from '../nostr/votes';
@@ -288,20 +288,6 @@ function bindNotificationsReply(
 
 let notificationsRenderGen = 0;
 
-function notificationAgeSelectHtml(selected: NotificationAge): string {
-  return `
-    <div class="toolbar notification-toolbar">
-      <label for="notification-age">Show</label>
-      <select id="notification-age" class="notification-age-select">
-        ${NOTIFICATION_AGE_OPTIONS.map(
-          (opt) =>
-            `<option value="${escapeHtml(opt.value)}"${opt.value === selected ? ' selected' : ''}>${escapeHtml(opt.label)}</option>`,
-        ).join('')}
-      </select>
-    </div>
-  `;
-}
-
 export async function renderNotifications(root: HTMLElement): Promise<void> {
   const gen = ++notificationsRenderGen;
   let age = loadNotificationAge();
@@ -313,7 +299,7 @@ export async function renderNotifications(root: HTMLElement): Promise<void> {
     <main>
       <section class="panel">
         <h2>Notifications</h2>
-        ${notificationAgeSelectHtml(age)}
+        ${queryAgeSelectHtml(age, 'notification-age')}
         <div id="notification-list"><p class="muted">Loading…</p></div>
       </section>
     </main>
@@ -405,7 +391,7 @@ export async function renderNotifications(root: HTMLElement): Promise<void> {
 
   ageSelect.addEventListener('change', () => {
     const next = ageSelect.value as NotificationAge;
-    if (!NOTIFICATION_AGE_OPTIONS.some((o) => o.value === next)) return;
+    if (!QUERY_AGE_OPTIONS.some((o) => o.value === next)) return;
     saveNotificationAge(next);
     void loadList(next, true);
   });

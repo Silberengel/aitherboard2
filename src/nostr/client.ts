@@ -190,10 +190,19 @@ class NostrClient {
     return events[0] ?? null;
   }
 
-  async fetchBoardThreads(board: string, limit = 100): Promise<Event[]> {
+  async fetchBoardThreads(
+    board: string,
+    limit = 100,
+    opts?: { since?: number },
+  ): Promise<Event[]> {
     await eventCache.whenReady();
 
-    const filter: Filter = { kinds: [KIND.THREAD], '#t': [board], limit };
+    const filter: Filter = {
+      kinds: [KIND.THREAD],
+      '#t': [board],
+      limit,
+      ...(opts?.since != null ? { since: opts.since } : {}),
+    };
     const cached = queryCacheForFilter(filter);
     const fresh = await this.fetchFromRelays([filter]);
     eventCache.putMany(fresh);
@@ -201,7 +210,9 @@ class NostrClient {
     const byId = new Map<string, Event>();
     for (const e of [...cached, ...fresh]) byId.set(e.id, e);
     const merged = [...byId.values()].sort((a, b) => b.created_at - a.created_at);
-    return this.applyMuteFilter(merged.slice(0, limit));
+    const inWindow =
+      opts?.since != null ? merged.filter((e) => e.created_at >= opts.since!) : merged;
+    return this.applyMuteFilter(inWindow.slice(0, limit));
   }
 
   async fetchComments(threadId: string): Promise<Event[]> {
@@ -396,10 +407,14 @@ class NostrClient {
     return map;
   }
 
-  async discoverBoards(limit = 200): Promise<string[]> {
+  async discoverBoards(limit = 200, opts?: { since?: number }): Promise<string[]> {
     await eventCache.whenReady();
 
-    const filter: Filter = { kinds: [KIND.THREAD], limit };
+    const filter: Filter = {
+      kinds: [KIND.THREAD],
+      limit,
+      ...(opts?.since != null ? { since: opts.since } : {}),
+    };
     const cached = queryCacheForFilter(filter);
     const fresh = await this.fetchFromRelays([filter]);
     eventCache.putMany(fresh);

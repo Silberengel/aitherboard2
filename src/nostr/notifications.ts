@@ -2,6 +2,13 @@ import type { Event } from 'nostr-tools';
 import { eventCache } from '../cache/event-cache';
 import { KIND } from '../types';
 import { nostr } from './client';
+import {
+  loadQueryAge,
+  QUERY_AGE_OPTIONS,
+  saveQueryAge,
+  sinceForAge,
+  type QueryAge,
+} from './query-age';
 import { normalizeVoteContent, reactionTargetId } from './votes';
 
 export type NotificationKind = 'reply' | 'mention' | 'vote';
@@ -19,38 +26,22 @@ export interface NotificationItem {
 const USER_POST_LIMIT = 200;
 const INBOX_LIMIT = 300;
 
-export type NotificationAge = '30d' | '90d' | '6mo' | '1y';
+export type NotificationAge = QueryAge;
 
-export const NOTIFICATION_AGE_OPTIONS: { value: NotificationAge; label: string; days: number }[] = [
-  { value: '30d', label: '30 days', days: 30 },
-  { value: '90d', label: '90 days', days: 90 },
-  { value: '6mo', label: '6 months', days: 183 },
-  { value: '1y', label: '1 year', days: 365 },
-];
+export const NOTIFICATION_AGE_OPTIONS = QUERY_AGE_OPTIONS;
 
 const NOTIFICATION_AGE_KEY = 'aitherboard2_notification_age';
 
 export function loadNotificationAge(): NotificationAge {
-  try {
-    const raw = localStorage.getItem(NOTIFICATION_AGE_KEY);
-    if (NOTIFICATION_AGE_OPTIONS.some((o) => o.value === raw)) return raw as NotificationAge;
-  } catch {
-    // ignore
-  }
-  return '30d';
+  return loadQueryAge(NOTIFICATION_AGE_KEY);
 }
 
 export function saveNotificationAge(age: NotificationAge): void {
-  try {
-    localStorage.setItem(NOTIFICATION_AGE_KEY, age);
-  } catch {
-    // ignore
-  }
+  saveQueryAge(NOTIFICATION_AGE_KEY, age);
 }
 
 export function notificationSinceForAge(age: NotificationAge): number {
-  const days = NOTIFICATION_AGE_OPTIONS.find((o) => o.value === age)?.days ?? 30;
-  return Math.floor(Date.now() / 1000) - days * 24 * 60 * 60;
+  return sinceForAge(age);
 }
 
 function chunk<T>(items: T[], size: number): T[][] {

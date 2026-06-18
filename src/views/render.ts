@@ -7,6 +7,14 @@ import { buildEmojiLookup } from '../nostr/emoji';
 import { getCommentParentId } from '../nostr/comments';
 import { nostr } from '../nostr/client';
 import { jumbleUserUrl } from '../nostr/jumble-links';
+import {
+  loadQueryAge,
+  queryAgeSelectHtml,
+  saveQueryAge,
+  sinceForAge,
+  QUERY_AGE_OPTIONS,
+  type QueryAge,
+} from '../nostr/query-age';
 import { getActivePubkey } from '../nostr/session-identity';
 import { indexReactionsByTarget, voteScore } from '../nostr/votes';
 import { navigate } from '../router';
@@ -20,6 +28,20 @@ import {
 } from './forms';
 import { bindThreadInteractions } from './thread-ui';
 import { bindVoteButtons, boardScoreHtml, tallyForPost, voteButtonsHtml } from './vote-ui';
+
+const PINNED_BOARDS = ['General', 'Nostr'];
+const FORUM_AGE_KEY = 'aitherboard2_forum_age';
+
+function orderBoardTags(discovered: string[]): string[] {
+  const rest = [...new Set(discovered)]
+    .filter((tag) => !PINNED_BOARDS.includes(tag))
+    .sort((a, b) => a.localeCompare(b, undefined, { sensitivity: 'base' }));
+  return [...PINNED_BOARDS, ...rest];
+}
+
+function threadsSince(threads: Event[], since: number): Event[] {
+  return threads.filter((t) => t.created_at >= since);
+}
 
 function profilesFromCache(pubkeys: string[]): Map<string, Event> {
   const needed = new Set(pubkeys);
@@ -71,7 +93,13 @@ function sortCommentsForDisplay(
   });
 }
 
+let homeRenderGen = 0;
+let boardRenderGen = 0;
+
 export async function renderHome(root: HTMLElement): Promise<void> {
+  const gen = ++homeRenderGen;
+  let age = loadQueryAge(FORUM_AGE_KEY);
+
   root.innerHTML = `
     <header class="site-header">
       <div class="site-header-top">
@@ -95,33 +123,26 @@ export async function renderHome(root: HTMLElement): Promise<void> {
     <main>
       <section class="panel">
         <h2>Boards</h2>
-        <p class="muted">Loading boards…</p>
+        ${queryAgeSelectHtml(age, 'forum-age')}
+        <div id="board-list"><p class="muted">Loading boards…</p></div>
       </section>
     </main>
   `;
 
   const panel = root.querySelector('.panel')!;
+  const listHost = panel.querySelector('#board-list')!;
   const searchInput = root.querySelector<HTMLInputElement>('#board-search-input')!;
+  const ageSelect = panel.querySelector<HTMLSelectElement>('#forum-age')!;
 
-  try {
-    await eventCache.whenReady();
-    const boards = await nostr.discoverBoards();
+  let boardEntries: BoardEntry[] = [];
+  let searchQuery = '';
 
-    const defaultBoards = ['b', 'nostr', 'g', 'tech'];
-    const allBoards = [...new Set([...defaultBoards, ...boards])];
-    const boardEntries: BoardEntry[] = allBoards.map((tag) => ({
-      tag,
-      description: boardDescription(tag),
-    }));
-
-    function renderBoardTable(query: string): void {
-      const filtered = filterBoards(boardEntries, query);
-      panel.innerHTML = `
-        <h2>Boards${query.trim() ? ` <span class="muted board-count">(${filtered.length})</span>` : ''}</h2>
-        ${
-          filtered.length === 0
-            ? '<p class="muted">No boards match that filter.</p>'
-            : `
+  function renderBoardTable(): void {
+    const filtered = filterBoards(boardEntries, searchQuery);
+    listHost.innerHTML =
+      filtered.length === 0
+        ? '<p class="muted">No boards match that filter.</p>'
+        : `
         <table class="board-list">
           <thead><tr><th>Board</th><th>Description</th></tr></thead>
           <tbody>
@@ -137,27 +158,49 @@ export async function renderHome(root: HTMLElement): Promise<void> {
               .join('')}
           </tbody>
         </table>
-      `
-        }
       `;
-    }
-
-    searchInput.addEventListener('input', () => {
-      renderBoardTable(searchInput.value);
-    });
-
-    renderBoardTable('');
-  } catch (err) {
-    panel.innerHTML = `<h2>Boards</h2><p class="error">Failed to load: ${escapeHtml(String(err))}</p>`;
   }
+
+  async function loadBoards(nextAge: QueryAge): Promise<void> {
+    age = nextAge;
+    listHost.innerHTML = '<p class="muted">Loading boards…</p>';
+
+    try {
+      await eventCache.whenReady();
+      const since = sinceForAge(age);
+      const boards = await nostr.discoverBoards(200, { since });
+      if (gen !== homeRenderGen) return;
+
+      boardEntries = orderBoardTags(boards).map((tag) => ({
+        tag,
+        description: boardDescription(tag),
+      }));
+      renderBoardTable();
+    } catch (err) {
+      if (gen !== homeRenderGen) return;
+      listHost.innerHTML = `<p class="error">Failed to load: ${escapeHtml(String(err))}</p>`;
+    }
+  }
+
+  searchInput.addEventListener('input', () => {
+    searchQuery = searchInput.value;
+    renderBoardTable();
+  });
+
+  ageSelect.addEventListener('change', () => {
+    const next = ageSelect.value as QueryAge;
+    if (!QUERY_AGE_OPTIONS.some((o) => o.value === next)) return;
+    saveQueryAge(FORUM_AGE_KEY, next);
+    void loadBoards(next);
+  });
+
+  await loadBoards(age);
 }
 
 function boardDescription(tag: string): string {
   const descriptions: Record<string, string> = {
-    b: 'Random',
-    nostr: 'Nostr protocol discussion',
-    g: 'Technology',
-    tech: 'Technology',
+    General: 'General discussion',
+    Nostr: 'Nostr protocol discussion',
   };
   return descriptions[tag] ?? '—';
 }
@@ -249,13 +292,18 @@ function renderCommentsFlatHtml(
 }
 
 export async function renderBoard(root: HTMLElement, tag: string): Promise<void> {
+  const gen = ++boardRenderGen;
+  let age = loadQueryAge(FORUM_AGE_KEY);
+
   root.innerHTML = `
     <header class="site-header compact">
       <nav class="breadcrumb">${navTrail([`<a href="#/">aitherboard</a>`, boardLink(tag)])}</nav>
     </header>
     <main>
       <section class="panel">
-        <div class="toolbar">
+        <div class="toolbar board-toolbar">
+          ${queryAgeSelectHtml(age, 'forum-age', 'Show', true)}
+          <span class="toolbar-sep">|</span>
           <span>Sort:</span>
           <button type="button" data-sort="bump" class="active">Bump order</button>
           <button type="button" data-sort="new">Newest</button>
@@ -270,6 +318,7 @@ export async function renderBoard(root: HTMLElement, tag: string): Promise<void>
 
   const panel = root.querySelector('.panel')!;
   const listEl = panel.querySelector('#board-list')!;
+  const ageSelect = panel.querySelector<HTMLSelectElement>('#forum-age')!;
   const bumpBtn = panel.querySelector<HTMLButtonElement>('[data-sort="bump"]')!;
   const newBtn = panel.querySelector<HTMLButtonElement>('[data-sort="new"]')!;
   const topBtn = panel.querySelector<HTMLButtonElement>('[data-sort="top"]')!;
@@ -353,7 +402,7 @@ export async function renderBoard(root: HTMLElement, tag: string): Promise<void>
     listEl.innerHTML =
       (showNewForm ? newThreadFormHtml(tag) : '') +
       (sorted.length === 0
-        ? '<p class="muted">No threads yet. Be the first.</p>'
+        ? '<p class="muted">No threads in this period. Be the first.</p>'
         : `
         <table class="thread-list">
           <thead>
@@ -433,22 +482,44 @@ export async function renderBoard(root: HTMLElement, tag: string): Promise<void>
     renderList();
   });
 
-  threads = await eventCache.whenReady().then(() => nostr.getCachedBoardThreads(tag));
-  if (threads.length > 0) {
+  async function loadThreads(nextAge: QueryAge): Promise<void> {
+    age = nextAge;
+    bumpStatsLoaded = false;
+    voteScoresLoaded = false;
+    const since = sinceForAge(age);
+    listEl.innerHTML = '<p class="muted">Loading threads…</p>';
+
+    await eventCache.whenReady();
+    if (gen !== boardRenderGen) return;
+
+    threads = threadsSince(nostr.getCachedBoardThreads(tag), since);
+    if (threads.length > 0) {
+      applyCachedBumpStats();
+      applyCachedVoteScores();
+      applyCachedProfiles();
+      renderList();
+      void refreshProfiles();
+    }
+
+    threads = await nostr.fetchBoardThreads(tag, 100, { since });
+    if (gen !== boardRenderGen) return;
+
     applyCachedBumpStats();
     applyCachedVoteScores();
     applyCachedProfiles();
     renderList();
     void refreshProfiles();
+    if (sort === 'bump') void refreshBumpStats();
   }
 
-  threads = await nostr.fetchBoardThreads(tag);
-  applyCachedBumpStats();
-  applyCachedVoteScores();
-  applyCachedProfiles();
-  renderList();
-  void refreshProfiles();
-  if (sort === 'bump') void refreshBumpStats();
+  ageSelect.addEventListener('change', () => {
+    const next = ageSelect.value as QueryAge;
+    if (!QUERY_AGE_OPTIONS.some((o) => o.value === next)) return;
+    saveQueryAge(FORUM_AGE_KEY, next);
+    void loadThreads(next);
+  });
+
+  await loadThreads(age);
 }
 
 export async function renderThread(root: HTMLElement, id: string, scrollToPostId?: string): Promise<void> {
@@ -468,7 +539,7 @@ export async function renderThread(root: HTMLElement, id: string, scrollToPostId
       return;
     }
 
-    const board = thread.tags.find((t) => t[0] === 't' && t[1])?.[1] ?? 'b';
+    const board = thread.tags.find((t) => t[0] === 't' && t[1])?.[1] ?? 'General';
     const comments = await nostr.fetchComments(id);
     const postIds = [thread.id, ...comments.map((c) => c.id)];
     const postIdSet = new Set(postIds);

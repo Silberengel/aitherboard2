@@ -82,7 +82,7 @@ export function threadTitle(event: Event): string {
 }
 
 export function boardTag(event: Event): string {
-  return tagValues(event, 't')[0] ?? 'b';
+  return tagValues(event, 't')[0] ?? 'General';
 }
 
 export function truncate(text: string, max = 120): string {

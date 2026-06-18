@@ -253,11 +253,22 @@ a:hover {
   margin-top: 0;
 }
 
-.notification-age-select {
+.notification-age-select,
+.query-age-select {
   font: inherit;
   padding: 2px 6px;
   border: 1px solid #b7c5d9;
   background: #fff;
+}
+
+.query-age-toolbar {
+  margin-top: 0;
+}
+
+.board-toolbar {
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
 }
 
 .toolbar-sep {
