@@ -7,7 +7,7 @@ import {
 import { displayNameFromProfile } from './profiles';
 import { anonDisplayName, isAnonSessionPubkey, onIdentityChange } from './session-identity';
 import { getReadRelays } from './relays';
-import { ensureMuteList, filterMutedEvents, type MuteList } from './mute-list.ts';
+import { ensureMuteList, filterMutedEvents, type MuteList } from './mute-list';
 import { eventCache } from '../cache/event-cache';
 import { KIND, loadSettings, type ThreadStats } from '../types';
 import { reactionTargetId } from './votes';

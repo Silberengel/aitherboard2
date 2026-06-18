@@ -18,6 +18,7 @@
     "nostr-tools": "^2.22.1"
   },
   "devDependencies": {
+    "@types/node": "^25.9.3",
     "@types/node-emoji": "^1.8.2",
     "typescript": "^5.8.3",
     "vite": "^6.3.5"

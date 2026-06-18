@@ -1,4 +1,4 @@
-import type { Event, EventTemplate } from 'nostr-tools';
+import { type Event, type EventTemplate, SimplePool } from 'nostr-tools';
 import { mentionTags, extractMentionPubkeys } from './mentions';
 import { signEvent } from './nip98';
 import { fetchRecipientInbox, getWriteRelays } from './relays';
@@ -12,7 +12,6 @@ async function publishEvent(event: Event, extraInboxes: string[] = []): Promise<
     throw new Error('No relays available for publishing');
   }
 
-  const { SimplePool } = await import('nostr-tools');
   const pool = new SimplePool();
   try {
     await Promise.any(pool.publish(relays, event));
