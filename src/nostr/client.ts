@@ -180,7 +180,10 @@ class NostrClient {
   }
 
   /** Batch-fetch kind 7 vote reactions for thread posts and replies. */
-  async fetchReactionsForEvents(eventIds: string[], opts?: { relay?: boolean }): Promise<Event[]> {
+  async fetchReactionsForEvents(
+    eventIds: string[],
+    opts?: { relay?: boolean; since?: number },
+  ): Promise<Event[]> {
     await eventCache.whenReady();
 
     const ids = [...new Set(eventIds)].slice(0, 100);
@@ -190,7 +193,7 @@ class NostrClient {
     const byId = new Map<string, Event>();
 
     for (const r of eventCache.getReactionsForTargets(idSet)) {
-      byId.set(r.id, r);
+      if (opts?.since == null || r.created_at >= opts.since) byId.set(r.id, r);
     }
 
     const fetchRelay = opts?.relay !== false;
@@ -198,7 +201,14 @@ class NostrClient {
       const chunks = chunkIds(ids, REACTION_CHUNK);
       const batches = await Promise.all(
         chunks.map((chunk) =>
-          this.fetchFromRelays([{ kinds: [KIND.REACTION], '#e': chunk, limit: 300 }]),
+          this.fetchFromRelays([
+            {
+              kinds: [KIND.REACTION],
+              '#e': chunk,
+              limit: 300,
+              ...(opts?.since != null ? { since: opts.since } : {}),
+            },
+          ]),
         ),
       );
       for (const batch of batches) {

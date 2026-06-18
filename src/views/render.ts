@@ -451,7 +451,7 @@ export async function renderBoard(root: HTMLElement, tag: string): Promise<void>
   if (sort === 'bump') void refreshBumpStats();
 }
 
-export async function renderThread(root: HTMLElement, id: string): Promise<void> {
+export async function renderThread(root: HTMLElement, id: string, scrollToPostId?: string): Promise<void> {
   root.innerHTML = `
     <header class="site-header compact">
       <h1><a href="#/">aitherboard</a></h1>
@@ -590,6 +590,16 @@ export async function renderThread(root: HTMLElement, id: string): Promise<void>
       navigate({ page: 'thread', id });
     });
     bindThreadInteractions(main);
+
+    if (scrollToPostId) {
+      requestAnimationFrame(() => {
+        const el = main.querySelector<HTMLElement>(`#post-${CSS.escape(scrollToPostId)}`);
+        if (!el) return;
+        el.classList.add('post-highlight');
+        el.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        window.setTimeout(() => el.classList.remove('post-highlight'), 2500);
+      });
+    }
   } catch (err) {
     main.innerHTML = `<p class="error">Failed to load: ${escapeHtml(String(err))}</p>`;
   }

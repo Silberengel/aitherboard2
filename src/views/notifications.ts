@@ -4,11 +4,18 @@ import { buildEmojiLookup } from '../nostr/emoji';
 import { getCommentParentId } from '../nostr/comments';
 import { nostr } from '../nostr/client';
 import { jumbleUserUrl } from '../nostr/jumble-links';
-import { fetchNotifications, type NotificationItem } from '../nostr/notifications';
+import {
+  fetchNotifications,
+  loadNotificationAge,
+  NOTIFICATION_AGE_OPTIONS,
+  saveNotificationAge,
+  type NotificationAge,
+  type NotificationItem,
+} from '../nostr/notifications';
 import { publishComment } from '../nostr/publish';
 import { getActivePubkey, resolveSigningIdentity } from '../nostr/session-identity';
 import { indexReactionsByTarget, normalizeVoteContent } from '../nostr/votes';
-import { navigate } from '../router';
+import { threadUrl } from '../router';
 import {
   escapeHtml,
   formatTime,
@@ -49,7 +56,7 @@ function renderPostHeader(
         ${authorBadgeHtml(profiles.get(event.pubkey), event.pubkey)}
         <span class="mono">${formatTime(event.created_at)}</span>
         ${postIdButton(event.id)}
-        ${parentId ? `<a class="parent-ref" href="#/thread/${escapeHtml(parentId)}">&gt;&gt;thread</a>` : ''}
+        ${parentId ? `<a class="parent-ref" href="${escapeHtml(threadUrl(parentId))}">&gt;&gt;thread</a>` : ''}
       </div>
     </div>
   `;
@@ -82,11 +89,11 @@ function renderVoteNotification(
       </div>
       <p class="notification-vote-context muted">
         ${escapeHtml(voteLabel(item.event))} ${targetLabel} in
-        <a href="#/thread/${escapeHtml(item.threadId)}">${escapeHtml(threadLabel)}</a>
+        <a href="${escapeHtml(threadUrl(item.threadId))}">${escapeHtml(threadLabel)}</a>
       </p>
       <blockquote class="notification-target-preview">${targetPreview}</blockquote>
       <p class="notification-actions">
-        <a href="#/thread/${escapeHtml(item.threadId)}#post-${escapeHtml(target.id)}">View in thread</a>
+        <a href="${escapeHtml(threadUrl(item.threadId, target.id))}">View in thread</a>
       </p>
     </article>
   `;
@@ -104,8 +111,8 @@ function renderPostNotification(
   const event = item.event;
   const thread = threads.get(item.threadId);
   const threadLink = thread
-    ? `<a href="#/thread/${escapeHtml(item.threadId)}">${escapeHtml(truncate(threadTitle(thread), 50))}</a>`
-    : `<a href="#/thread/${escapeHtml(item.threadId)}">thread</a>`;
+    ? `<a href="${escapeHtml(threadUrl(item.threadId))}">${escapeHtml(truncate(threadTitle(thread), 50))}</a>`
+    : `<a href="${escapeHtml(threadUrl(item.threadId))}">thread</a>`;
   const labelHtml =
     item.kind === 'reply'
       ? `Reply in ${threadLink}`
@@ -279,7 +286,26 @@ function bindNotificationsReply(
   });
 }
 
+let notificationsRenderGen = 0;
+
+function notificationAgeSelectHtml(selected: NotificationAge): string {
+  return `
+    <div class="toolbar notification-toolbar">
+      <label for="notification-age">Show</label>
+      <select id="notification-age" class="notification-age-select">
+        ${NOTIFICATION_AGE_OPTIONS.map(
+          (opt) =>
+            `<option value="${escapeHtml(opt.value)}"${opt.value === selected ? ' selected' : ''}>${escapeHtml(opt.label)}</option>`,
+        ).join('')}
+      </select>
+    </div>
+  `;
+}
+
 export async function renderNotifications(root: HTMLElement): Promise<void> {
+  const gen = ++notificationsRenderGen;
+  let age = loadNotificationAge();
+
   root.innerHTML = `
     <header class="site-header compact">
       <nav class="breadcrumb"><a href="#/">aitherboard</a><span class="nav-sep"> / </span>notifications</nav>
@@ -287,82 +313,103 @@ export async function renderNotifications(root: HTMLElement): Promise<void> {
     <main>
       <section class="panel">
         <h2>Notifications</h2>
-        <p class="muted">Loading…</p>
+        ${notificationAgeSelectHtml(age)}
+        <div id="notification-list"><p class="muted">Loading…</p></div>
       </section>
     </main>
   `;
 
   const panel = root.querySelector('.panel')!;
+  const listEl = panel.querySelector('#notification-list')!;
+  const ageSelect = panel.querySelector<HTMLSelectElement>('#notification-age')!;
   const viewerPubkey = getActivePubkey();
 
-  try {
-    const items = await fetchNotifications(viewerPubkey);
-    const threadIds = [...new Set(items.map((i) => i.threadId))];
-    const threadEvents = await Promise.all(threadIds.map((id) => nostr.fetchThread(id)));
-    const threads = new Map(threadEvents.filter((t): t is Event => !!t).map((t) => [t.id, t]));
+  async function loadList(nextAge: NotificationAge): Promise<void> {
+    age = nextAge;
+    listEl.innerHTML = '<p class="muted">Loading…</p>';
 
-    const postItems = items.filter((i) => i.kind !== 'vote');
-    const postEvents = postItems.map((i) => i.event);
-    const targetEvents = items.filter((i) => i.kind === 'vote').map((i) => i.targetEvent!);
-    const allContentEvents = [...postEvents, ...targetEvents];
-    const postIds = postEvents.map((e) => e.id);
+    try {
+      const items = await fetchNotifications(viewerPubkey, age);
+      if (gen !== notificationsRenderGen) return;
 
-    const pubkeys = [
-      ...new Set([
-        ...items.map((i) => i.event.pubkey),
-        ...postEvents.map((e) => e.pubkey),
-        ...targetEvents.map((e) => e.pubkey),
-      ]),
-    ];
+      const threadIds = [...new Set(items.map((i) => i.threadId))];
+      const threadEvents = await Promise.all(threadIds.map((id) => nostr.fetchThread(id)));
+      if (gen !== notificationsRenderGen) return;
+      const threads = new Map(threadEvents.filter((t): t is Event => !!t).map((t) => [t.id, t]));
 
-    const [reactions, profiles, emoji] = await Promise.all([
-      nostr.fetchReactionsForEvents(postIds),
-      nostr.fetchProfiles(pubkeys),
-      buildEmojiLookup(allContentEvents),
-    ]);
+      const postItems = items.filter((i) => i.kind !== 'vote');
+      const postEvents = postItems.map((i) => i.event);
+      const targetEvents = items.filter((i) => i.kind === 'vote').map((i) => i.targetEvent!);
+      const allContentEvents = [...postEvents, ...targetEvents];
+      const postIds = postEvents.map((e) => e.id);
 
-    const postIdSet = new Set(postIds);
-    const reactionsByTarget = indexReactionsByTarget(reactions, postIdSet);
-    const bodies = await renderPostBodies(allContentEvents, emoji);
-    const voteTargets = new Map(postEvents.map((e) => [e.id, e]));
+      const pubkeys = [
+        ...new Set([
+          ...items.map((i) => i.event.pubkey),
+          ...postEvents.map((e) => e.pubkey),
+          ...targetEvents.map((e) => e.pubkey),
+        ]),
+      ];
 
-    panel.innerHTML = `
-      <h2>Notifications</h2>
-      ${replyFormHtml()}
-      <div id="notification-list">
-        ${
-          items.length === 0
-            ? '<p class="muted">Nothing new — replies, mentions, and votes on your posts will show up here.</p>'
-            : items
-                .map((item) =>
-                  item.kind === 'vote'
-                    ? renderVoteNotification(
-                        item,
-                        profiles,
-                        threads,
-                        bodies.get(item.targetEvent!.id) ?? escapeHtml(truncate(item.targetEvent!.content, 120)),
-                      )
-                    : renderPostNotification(
-                        item,
-                        profiles,
-                        bodies,
-                        reactionsByTarget,
-                        postIdSet,
-                        viewerPubkey,
-                        threads,
-                      ),
-                )
-                .join('')
-        }
-      </div>
-    `;
+      const [reactions, profiles, emoji] = await Promise.all([
+        nostr.fetchReactionsForEvents(postIds),
+        nostr.fetchProfiles(pubkeys),
+        buildEmojiLookup(allContentEvents),
+      ]);
+      if (gen !== notificationsRenderGen) return;
 
-    bindVoteButtons(panel, voteTargets, reactionsByTarget, postIdSet);
-    bindThreadInteractions(panel);
-    bindNotificationsReply(panel, items, threads, () => {
-      navigate({ page: 'notifications' });
-    });
-  } catch (err) {
-    panel.innerHTML = `<h2>Notifications</h2><p class="error">Failed to load: ${escapeHtml(String(err))}</p>`;
+      const postIdSet = new Set(postIds);
+      const reactionsByTarget = indexReactionsByTarget(reactions, postIdSet);
+      const bodies = await renderPostBodies(allContentEvents, emoji);
+      const voteTargets = new Map(postEvents.map((e) => [e.id, e]));
+
+      const replyForm = panel.querySelector('#notifications-reply-form');
+      if (!replyForm) {
+        listEl.insertAdjacentHTML('beforebegin', replyFormHtml());
+      }
+
+      listEl.innerHTML =
+        items.length === 0
+          ? '<p class="muted">Nothing in this period — replies, mentions, and votes on your posts will show up here.</p>'
+          : items
+              .map((item) =>
+                item.kind === 'vote'
+                  ? renderVoteNotification(
+                      item,
+                      profiles,
+                      threads,
+                      bodies.get(item.targetEvent!.id) ??
+                        escapeHtml(truncate(item.targetEvent!.content, 120)),
+                    )
+                  : renderPostNotification(
+                      item,
+                      profiles,
+                      bodies,
+                      reactionsByTarget,
+                      postIdSet,
+                      viewerPubkey,
+                      threads,
+                    ),
+              )
+              .join('');
+
+      bindVoteButtons(panel, voteTargets, reactionsByTarget, postIdSet);
+      bindThreadInteractions(panel);
+      bindNotificationsReply(panel, items, threads, () => {
+        void loadList(age);
+      });
+    } catch (err) {
+      if (gen !== notificationsRenderGen) return;
+      listEl.innerHTML = `<p class="error">Failed to load: ${escapeHtml(String(err))}</p>`;
+    }
   }
+
+  ageSelect.addEventListener('change', () => {
+    const next = ageSelect.value as NotificationAge;
+    if (!NOTIFICATION_AGE_OPTIONS.some((o) => o.value === next)) return;
+    saveNotificationAge(next);
+    void loadList(next);
+  });
+
+  await loadList(age);
 }

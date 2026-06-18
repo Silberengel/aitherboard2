@@ -249,6 +249,17 @@ a:hover {
   font-weight: bold;
 }
 
+.notification-toolbar {
+  margin-top: 0;
+}
+
+.notification-age-select {
+  font: inherit;
+  padding: 2px 6px;
+  border: 1px solid #b7c5d9;
+  background: #fff;
+}
+
 .toolbar-sep {
   color: #888;
   margin: 0 2px;

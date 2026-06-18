@@ -38,7 +38,7 @@ async function render(): Promise<void> {
   } else if (route.page === 'board') {
     await renderBoard(app, route.tag);
   } else if (route.page === 'thread') {
-    await renderThread(app, route.id);
+    await renderThread(app, route.id, route.postId);
   } else if (route.page === 'notifications') {
     await renderNotifications(app);
   }
