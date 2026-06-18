@@ -335,12 +335,14 @@ th {
 }
 
 .form-actions .btn-primary:disabled,
-.form-actions .btn-cancel:disabled {
+.form-actions .btn-cancel:disabled,
+.form-actions .btn-clear:disabled {
   opacity: 0.6;
   cursor: not-allowed;
 }
 
-.form-actions .btn-cancel {
+.form-actions .btn-cancel,
+.form-actions .btn-clear {
   background: #fff;
   border: 1px solid #b7c5d9;
   padding: 4px 12px;

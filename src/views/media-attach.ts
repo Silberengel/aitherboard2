@@ -1,4 +1,4 @@
-import { isUploadableMedia, uploadMediaFile } from '../nostr/upload';
+import { isUploadableMedia, normalizePastedFile, uploadMediaFile } from '../nostr/upload';
 import { escapeHtml } from '../types';
 
 function insertAtCursor(textarea: HTMLTextAreaElement, text: string): void {
@@ -121,7 +121,9 @@ export function bindMediaAttach(
     for (const item of items) {
       if (item.kind !== 'file') continue;
       const file = item.getAsFile();
-      if (file && isUploadableMedia(file)) files.push(file);
+      if (file && isUploadableMedia(file)) {
+        files.push(normalizePastedFile(file));
+      }
     }
 
     if (files.length > 0) {
@@ -149,6 +151,16 @@ export function bindMediaAttach(
   return {
     uploadsPending: () => pendingUploads > 0,
   };
+}
+
+export function clearMediaAttach(form: HTMLFormElement): void {
+  const fileInput = form.querySelector<HTMLInputElement>('[data-media-file-input]');
+  if (fileInput) fileInput.value = '';
+  const previews = form.querySelector<HTMLElement>('[data-media-previews]');
+  if (previews) {
+    previews.replaceChildren();
+    previews.hidden = true;
+  }
 }
 
 export function isFormUploading(form: HTMLFormElement): boolean {

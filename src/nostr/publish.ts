@@ -1,4 +1,5 @@
 import type { Event, EventTemplate } from 'nostr-tools';
+import { signEvent } from './nip98';
 import { CLIENT_TAG, KIND, loadSettings } from '../types';
 
 declare global {
@@ -8,13 +9,6 @@ declare global {
       signEvent(event: EventTemplate): Promise<Event>;
     };
   }
-}
-
-async function sign(template: EventTemplate): Promise<Event> {
-  if (!window.nostr) {
-    throw new Error('No Nostr extension found (NIP-07)');
-  }
-  return window.nostr.signEvent(template);
 }
 
 async function publishEvent(event: Event): Promise<void> {
@@ -48,7 +42,7 @@ export async function publishThread(opts: {
     ],
     content: opts.content,
   };
-  const signed = await sign(template);
+  const signed = await signEvent(template);
   await publishEvent(signed);
   return signed;
 }
@@ -72,7 +66,7 @@ export async function publishComment(opts: {
     ],
     content: opts.content,
   };
-  const signed = await sign(template);
+  const signed = await signEvent(template);
   await publishEvent(signed);
   return signed;
 }

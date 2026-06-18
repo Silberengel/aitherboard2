@@ -5,7 +5,7 @@ import {
   loadClientTagPreference,
   saveClientTagPreference,
 } from '../types';
-import { bindMediaAttach, isFormUploading, mediaAttachHtml } from './media-attach';
+import { bindMediaAttach, clearMediaAttach, isFormUploading, mediaAttachHtml } from './media-attach';
 
 function clientTagToggleHtml(checked: boolean): string {
   return `
@@ -35,6 +35,7 @@ export function newThreadFormHtml(board: string): string {
       ${clientTagToggleHtml(includeClient)}
       <div class="form-actions">
         <button type="submit" class="btn-primary">Post</button>
+        <button type="button" class="btn-clear" data-action="clear">Clear</button>
         <button type="button" class="btn-cancel" data-action="cancel">Cancel</button>
         <span class="form-status" aria-live="polite"></span>
       </div>
@@ -55,6 +56,7 @@ export function replyFormHtml(): string {
       ${clientTagToggleHtml(includeClient)}
       <div class="form-actions">
         <button type="submit" class="btn-primary">Post</button>
+        <button type="button" class="btn-clear" data-action="clear">Clear</button>
         <span class="form-status" aria-live="polite"></span>
       </div>
     </form>
@@ -89,6 +91,31 @@ function bindClientTagToggle(form: HTMLFormElement): void {
   });
 }
 
+function clearComposeForm(form: HTMLFormElement, opts?: { clearTitle?: boolean }): void {
+  if (isFormUploading(form)) {
+    setFormStatus(form, 'Wait for uploads to finish', true);
+    return;
+  }
+
+  if (opts?.clearTitle !== false) {
+    const title = form.querySelector<HTMLInputElement>('[name="title"]');
+    if (title) title.value = '';
+  }
+
+  const content = form.querySelector<HTMLTextAreaElement>('[name="content"]');
+  if (content) content.value = '';
+
+  clearMediaAttach(form);
+  setFormStatus(form, '');
+  content?.focus();
+}
+
+function bindClearButton(form: HTMLFormElement, opts?: { clearTitle?: boolean }): void {
+  form.querySelector('[data-action="clear"]')?.addEventListener('click', () => {
+    clearComposeForm(form, opts);
+  });
+}
+
 export function bindNewThreadForm(
   root: ParentNode,
   board: string,
@@ -100,6 +127,7 @@ export function bindNewThreadForm(
 
   bindClientTagToggle(form);
   bindMediaAttach(form, '[name="content"]', (msg, isError) => setFormStatus(form, msg, isError));
+  bindClearButton(form);
 
   form.querySelector('[data-action="cancel"]')?.addEventListener('click', () => {
     onCancel?.();
@@ -146,6 +174,7 @@ export function bindReplyForm(
 
   bindClientTagToggle(form);
   bindMediaAttach(form, '[name="content"]', (msg, isError) => setFormStatus(form, msg, isError));
+  bindClearButton(form, { clearTitle: false });
 
   form.addEventListener('submit', (e) => {
     e.preventDefault();
@@ -165,10 +194,7 @@ export function bindReplyForm(
 
       try {
         await publishComment({ thread, content, includeClientTag });
-        (form.querySelector('[name="content"]') as HTMLTextAreaElement).value = '';
-        form.querySelector('[data-media-previews]')?.replaceChildren();
-        const previews = form.querySelector<HTMLElement>('[data-media-previews]');
-        if (previews) previews.hidden = true;
+        clearComposeForm(form, { clearTitle: false });
         setFormStatus(form, 'Posted!');
         setFormBusy(form, false);
         onSuccess();

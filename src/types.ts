@@ -7,6 +7,7 @@ export const KIND = {
   METADATA: 0,
   EMOJI_SET: 10030,
   EMOJI_PACK: 30030,
+  HTTP_AUTH: 27235,
 } as const;
 
 export type SortMode = 'bump' | 'new';
