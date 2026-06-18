@@ -41,6 +41,23 @@ export const DEFAULT_RELAYS = [
 export const CACHE_MAX_EVENTS = 3000;
 export const CACHE_MAX_AGE_MS = 180 * 24 * 60 * 60 * 1000; // ~6 months
 
+export const CLIENT_TAG = 'aitherboard';
+const CLIENT_TAG_PREF_KEY = 'aitherboard2_include_client_tag';
+
+export function loadClientTagPreference(): boolean {
+  try {
+    const raw = localStorage.getItem(CLIENT_TAG_PREF_KEY);
+    if (raw === null) return true;
+    return raw === 'true';
+  } catch {
+    return true;
+  }
+}
+
+export function saveClientTagPreference(include: boolean): void {
+  localStorage.setItem(CLIENT_TAG_PREF_KEY, String(include));
+}
+
 export function tagValues(event: Event, name: string): string[] {
   return event.tags.filter((t) => t[0] === name && t[1]).map((t) => t[1]);
 }

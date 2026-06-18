@@ -1,5 +1,5 @@
 import type { Event, EventTemplate } from 'nostr-tools';
-import { KIND, loadSettings } from '../types';
+import { CLIENT_TAG, KIND, loadSettings } from '../types';
 
 declare global {
   interface Window {
@@ -28,29 +28,36 @@ async function publishEvent(event: Event): Promise<void> {
   }
 }
 
+function clientTags(includeClientTag: boolean): string[][] {
+  return includeClientTag ? [['client', CLIENT_TAG]] : [];
+}
+
 export async function publishThread(opts: {
   board: string;
   title: string;
   content: string;
-}): Promise<void> {
+  includeClientTag?: boolean;
+}): Promise<Event> {
   const template: EventTemplate = {
     kind: KIND.THREAD,
     created_at: Math.floor(Date.now() / 1000),
     tags: [
       ['title', opts.title],
       ['t', opts.board],
-      ['client', 'aitherboard2'],
+      ...clientTags(opts.includeClientTag ?? false),
     ],
     content: opts.content,
   };
   const signed = await sign(template);
   await publishEvent(signed);
+  return signed;
 }
 
 export async function publishComment(opts: {
   thread: { id: string; pubkey: string; kind: number };
   content: string;
-}): Promise<void> {
+  includeClientTag?: boolean;
+}): Promise<Event> {
   const relays = loadSettings().relays;
   const relayHint = relays[0] ?? '';
 
@@ -61,10 +68,11 @@ export async function publishComment(opts: {
       ['K', String(opts.thread.kind)],
       ['E', opts.thread.id, relayHint, opts.thread.pubkey],
       ['P', opts.thread.pubkey, relayHint],
-      ['client', 'aitherboard2'],
+      ...clientTags(opts.includeClientTag ?? false),
     ],
     content: opts.content,
   };
   const signed = await sign(template);
   await publishEvent(signed);
+  return signed;
 }

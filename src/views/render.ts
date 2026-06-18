@@ -4,6 +4,12 @@ import { buildEmojiLookup } from '../nostr/emoji';
 import { nostr } from '../nostr/client';
 import { navigate } from '../router';
 import { escapeHtml, formatTime, truncate } from '../types';
+import {
+  bindNewThreadForm,
+  bindReplyForm,
+  newThreadFormHtml,
+  replyFormHtml,
+} from './forms';
 
 export async function renderHome(root: HTMLElement): Promise<void> {
   root.innerHTML = `
@@ -86,6 +92,7 @@ export async function renderBoard(root: HTMLElement, tag: string): Promise<void>
 
   const panel = root.querySelector('.panel')!;
   let sort: 'bump' | 'new' = 'bump';
+  let showNewForm = false;
   let threads = await nostr.fetchBoardThreads(tag);
   let comments: Awaited<ReturnType<typeof nostr.fetchComments>> = [];
 
@@ -110,8 +117,9 @@ export async function renderBoard(root: HTMLElement, tag: string): Promise<void>
         <span>Sort:</span>
         <button type="button" data-sort="bump" class="${sort === 'bump' ? 'active' : ''}">Bump order</button>
         <button type="button" data-sort="new" class="${sort === 'new' ? 'active' : ''}">Newest</button>
-        <button type="button" id="new-thread-btn" class="btn">New thread</button>
+        <button type="button" id="new-thread-btn" class="btn">${showNewForm ? 'Hide form' : 'New thread'}</button>
       </div>
+      ${showNewForm ? newThreadFormHtml(tag) : ''}
       ${
         sorted.length === 0
           ? '<p class="muted">No threads yet. Be the first.</p>'
@@ -148,40 +156,24 @@ export async function renderBoard(root: HTMLElement, tag: string): Promise<void>
     });
 
     panel.querySelector('#new-thread-btn')?.addEventListener('click', () => {
-      void showNewThreadForm(tag, () => {
-        void reload();
-      });
+      showNewForm = !showNewForm;
+      renderList();
     });
-  }
 
-  async function reload(): Promise<void> {
-    threads = await nostr.fetchBoardThreads(tag);
-    renderList();
+    if (showNewForm) {
+      bindNewThreadForm(
+        panel,
+        tag,
+        (threadId) => navigate({ page: 'thread', id: threadId }),
+        () => {
+          showNewForm = false;
+          renderList();
+        },
+      );
+    }
   }
 
   renderList();
-}
-
-function threadTitle(event: { content: string; tags: string[][] }): string {
-  const title =
-    event.tags.find((t) => t[0] === 'title' && t[1])?.[1] ??
-    event.tags.find((t) => t[0] === 'subject' && t[1])?.[1];
-  if (title) return title;
-  return event.content.trim().replace(/\s+/g, ' ').slice(0, 80) || '(no title)';
-}
-
-async function showNewThreadForm(board: string, onDone: () => void): Promise<void> {
-  const title = prompt('Thread title:');
-  if (!title?.trim()) return;
-  const content = prompt('Thread body:') ?? '';
-
-  try {
-    const { publishThread } = await import('../nostr/publish');
-    await publishThread({ board, title: title.trim(), content });
-    onDone();
-  } catch (err) {
-    alert(`Failed to publish: ${err}`);
-  }
 }
 
 export async function renderThread(root: HTMLElement, id: string): Promise<void> {
@@ -230,8 +222,8 @@ export async function renderThread(root: HTMLElement, id: string): Promise<void>
       <section class="panel replies">
         <div class="toolbar">
           <span>${comments.length} replies</span>
-          <button type="button" id="reply-btn" class="btn">Reply</button>
         </div>
+        ${replyFormHtml()}
         ${comments
           .map(
             (c, i) => `
@@ -249,28 +241,18 @@ export async function renderThread(root: HTMLElement, id: string): Promise<void>
       </section>
     `;
 
-    main.querySelector('#reply-btn')?.addEventListener('click', () => {
-      void showReplyForm(thread, () => {
-        navigate({ page: 'thread', id });
-      });
+    bindReplyForm(main, thread, () => {
+      navigate({ page: 'thread', id });
     });
   } catch (err) {
     main.innerHTML = `<p class="error">Failed to load: ${escapeHtml(String(err))}</p>`;
   }
 }
 
-async function showReplyForm(
-  thread: { id: string; pubkey: string; kind: number },
-  onDone: () => void,
-): Promise<void> {
-  const content = prompt('Your reply:');
-  if (!content?.trim()) return;
-
-  try {
-    const { publishComment } = await import('../nostr/publish');
-    await publishComment({ thread, content: content.trim() });
-    onDone();
-  } catch (err) {
-    alert(`Failed to publish: ${err}`);
-  }
+function threadTitle(event: { content: string; tags: string[][] }): string {
+  const title =
+    event.tags.find((t) => t[0] === 'title' && t[1])?.[1] ??
+    event.tags.find((t) => t[0] === 'subject' && t[1])?.[1];
+  if (title) return title;
+  return event.content.trim().replace(/\s+/g, ' ').slice(0, 80) || '(no title)';
 }

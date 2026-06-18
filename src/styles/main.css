@@ -215,6 +215,102 @@ th {
   color: #707070;
 }
 
+.compose-form {
+  background: #f0e0d6;
+  border: 1px solid #b7c5d9;
+  padding: 8px;
+  margin-bottom: 12px;
+}
+
+.compose-form h3 {
+  margin: 0 0 8px;
+  font-size: 0.95rem;
+  color: #34345c;
+}
+
+.form-row {
+  margin-bottom: 8px;
+}
+
+.form-row label {
+  display: block;
+  font-weight: bold;
+  margin-bottom: 2px;
+  font-size: 0.92rem;
+}
+
+.form-row input[type='text'],
+.form-row textarea {
+  width: 100%;
+  font: inherit;
+  padding: 4px 6px;
+  border: 1px solid #aaa;
+  background: #fff;
+  resize: vertical;
+}
+
+.form-row input[type='text']:focus,
+.form-row textarea:focus {
+  outline: 1px solid #b7c5d9;
+}
+
+.form-row-inline {
+  margin-bottom: 4px;
+}
+
+.checkbox-label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: normal;
+  cursor: pointer;
+  font-size: 0.92rem;
+}
+
+.checkbox-label input[type='checkbox'] {
+  margin: 0;
+  cursor: pointer;
+}
+
+.form-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+
+.form-actions .btn-primary {
+  background: #d6daf0;
+  border: 1px solid #b7c5d9;
+  padding: 4px 12px;
+  cursor: pointer;
+  font: inherit;
+  font-weight: bold;
+}
+
+.form-actions .btn-primary:disabled,
+.form-actions .btn-cancel:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.form-actions .btn-cancel {
+  background: #fff;
+  border: 1px solid #b7c5d9;
+  padding: 4px 12px;
+  cursor: pointer;
+  font: inherit;
+}
+
+.form-status {
+  font-size: 0.92rem;
+  color: #707070;
+}
+
+.form-status.error {
+  color: #c00;
+}
+
 @media (max-width: 600px) {
   .thread-list th:nth-child(3),
   .thread-list td:nth-child(3) {
