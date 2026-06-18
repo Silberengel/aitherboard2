@@ -23,3 +23,18 @@ export function jumbleUrl(bech32: string): string {
   if (id.startsWith('npub1') || id.startsWith('nprofile1')) return jumbleUserUrl(id);
   return jumbleUserUrl(id);
 }
+
+/** Hashtag topic browse: #bitcoin → /notes?t=bitcoin */
+export function jumbleHashtagUrl(tag: string): string {
+  return `${JUMBLE_BASE}/notes?t=${encodeURIComponent(tag.toLowerCase())}`;
+}
+
+/** NIP-54-style d-tag normalization for wikilink targets. */
+export function normalizeDTag(text: string): string {
+  return text.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+}
+
+/** Wikilink browse: [[bitcoin]] → /notes?d=bitcoin */
+export function jumbleWikilinkUrl(target: string): string {
+  return `${JUMBLE_BASE}/notes?d=${encodeURIComponent(normalizeDTag(target))}`;
+}

@@ -1,14 +1,17 @@
 import type { Event } from 'nostr-tools';
+import { marked } from 'marked';
 import * as nodeEmoji from 'node-emoji';
-import { resolveMentions, renderMentionHtml } from '../nostr/mentions';
-import { jumbleUrl } from '../nostr/jumble-links';
+import { resolveMentions, renderMentionHtml, type MentionMatch } from '../nostr/mentions';
+import { jumbleHashtagUrl, jumbleUrl, jumbleWikilinkUrl } from '../nostr/jumble-links';
 import { escapeHtml } from '../types';
 import type { EmojiResolver } from '../nostr/emoji';
 
-const URL_RE = /https?:\/\/[^\s<>"']+/g;
 const SHORTCODE_RE = /:([a-zA-Z0-9_+-]+):/g;
 const NOSTR_URI_RE = /nostr:(?:nevent1|naddr1|npub1|nprofile1)[a-z0-9]+|(?<![a-z0-9])(?:npub1|nprofile1)[a-z0-9]+(?![a-z0-9])/gi;
-const MD_IMAGE_RE = /!\[([^\]]*)\]\((https?:\/\/[^)\s]+)\)/g;
+const PLACEHOLDER_RE = /⟦BLOCK:(\d+)⟧/g;
+const GREENTEXT_LINE = /^>([^\s>].*)$/;
+const HASHTAG_RE = /(^|[\s(])#([a-zA-Z0-9_-]+)/g;
+const WIKILINK_RE = /\[\[([^\]]+)\]\]/g;
 
 const IMAGE_EXT = /\.(gif|jpe?g|png|webp|avif|bmp)(\?|$)/i;
 const VIDEO_EXT = /\.(mp4|webm|mov|m4v|ogv|avi|mkv)(\?|$)/i;
@@ -83,12 +86,8 @@ function renderMedia(url: string, alt = ''): string {
     case 'audio':
       return renderAudio(safe);
     default:
-      return `<a href="${escapeHtml(safe)}" target="_blank" rel="noopener noreferrer">${escapeHtml(url)}</a>`;
+      return `<a href="${escapeHtml(safe)}" target="_blank" rel="noopener noreferrer">${escapeHtml(alt || url)}</a>`;
   }
-}
-
-function renderLink(url: string): string {
-  return renderMedia(url);
 }
 
 function shortenText(text: string, max = 25): string {
@@ -101,6 +100,78 @@ function renderNostrUri(uri: string): string {
   const href = jumbleUrl(bech32);
   const label = shortenText(/^nostr:/i.test(uri) ? uri : `nostr:${bech32}`, 25);
   return `<a class="nostr-uri" href="${escapeHtml(href)}" target="_blank" rel="noopener noreferrer" title="${escapeHtml(bech32)}">${escapeHtml(label)}</a>`;
+}
+
+function renderHashtag(tag: string): string {
+  const href = jumbleHashtagUrl(tag);
+  return `<a class="hashtag-link" href="${escapeHtml(href)}" target="_blank" rel="noopener noreferrer">#${escapeHtml(tag)}</a>`;
+}
+
+function renderWikilink(target: string, display: string): string {
+  const href = jumbleWikilinkUrl(target);
+  return `<a class="wikilink" href="${escapeHtml(href)}" target="_blank" rel="noopener noreferrer">${escapeHtml(display)}</a>`;
+}
+
+function codeBlockRanges(text: string): Array<{ start: number; end: number }> {
+  const ranges: Array<{ start: number; end: number }> = [];
+
+  const fenced = /```[a-zA-Z]*\n?[\s\S]*?```/g;
+  let match: RegExpExecArray | null;
+  while ((match = fenced.exec(text)) !== null) {
+    ranges.push({ start: match.index, end: match.index + match[0].length });
+  }
+
+  const inline = /`[^`\n]+`/g;
+  while ((match = inline.exec(text)) !== null) {
+    const start = match.index;
+    const end = start + match[0].length;
+    if (!ranges.some((r) => start >= r.start && end <= r.end)) {
+      ranges.push({ start, end });
+    }
+  }
+
+  return ranges;
+}
+
+function isInsideRange(index: number, length: number, ranges: Array<{ start: number; end: number }>): boolean {
+  const end = index + length;
+  return ranges.some((r) => index >= r.start && end <= r.end);
+}
+
+function convertWikilinks(text: string, placeholder: (html: string) => string): string {
+  const codeRanges = codeBlockRanges(text);
+  const replacements: Array<{ start: number; end: number; html: string }> = [];
+
+  WIKILINK_RE.lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = WIKILINK_RE.exec(text)) !== null) {
+    const start = match.index;
+    const end = start + match[0].length;
+    if (isInsideRange(start, match[0].length, codeRanges)) continue;
+
+    const content = match[1] ?? '';
+    const pipeIndex = content.indexOf('|');
+    const target = (pipeIndex === -1 ? content : content.slice(0, pipeIndex)).trim();
+    const display = (pipeIndex === -1 ? content : content.slice(pipeIndex + 1)).trim();
+    if (!target) continue;
+
+    replacements.push({ start, end, html: renderWikilink(target, display || target) });
+  }
+
+  let result = text;
+  for (let i = replacements.length - 1; i >= 0; i--) {
+    const { start, end, html } = replacements[i]!;
+    result = result.slice(0, start) + placeholder(html) + result.slice(end);
+  }
+  return result;
+}
+
+function convertHashtags(text: string, placeholder: (html: string) => string): string {
+  HASHTAG_RE.lastIndex = 0;
+  return text.replace(HASHTAG_RE, (full, prefix: string, tag: string) => {
+    if (full.includes('⟦BLOCK:')) return full;
+    return `${prefix}${placeholder(renderHashtag(tag))}`;
+  });
 }
 
 function renderShortcode(code: string, authorPubkey: string, emoji: EmojiResolver): string {
@@ -121,33 +192,108 @@ function renderShortcode(code: string, authorPubkey: string, emoji: EmojiResolve
   return escapeHtml(token);
 }
 
-function renderSegmentTokens(text: string, authorPubkey: string, emoji: EmojiResolver): string {
-  if (!text) return '';
+marked.use({
+  breaks: true,
+  gfm: true,
+  renderer: {
+    image({ href, text }) {
+      return renderMedia(href ?? '', text ?? '');
+    },
+    link({ href, tokens }) {
+      const label = this.parser.parseInline(tokens);
+      const safe = href ? safeUrl(href) : null;
+      if (safe && detectMediaKind(safe)) {
+        return renderMedia(safe, stripTags(label));
+      }
+      if (!safe) return label;
+      return `<a href="${escapeHtml(safe)}" target="_blank" rel="noopener noreferrer">${label}</a>`;
+    },
+  },
+});
 
-  let html = '';
-  let last = 0;
-  const re = new RegExp(`${URL_RE.source}|${SHORTCODE_RE.source}|${NOSTR_URI_RE.source}`, 'gi');
-  let match: RegExpExecArray | null;
+function stripTags(html: string): string {
+  return html.replace(/<[^>]+>/g, '').trim();
+}
 
-  while ((match = re.exec(text)) !== null) {
-    html += escapeHtml(text.slice(last, match.index));
-    const full = match[0];
+function applyPlaceholders(
+  content: string,
+  mentions: MentionMatch[],
+  authorPubkey: string,
+  emoji: EmojiResolver,
+): { text: string; blocks: string[] } {
+  const blocks: string[] = [];
+  const placeholder = (html: string): string => {
+    const idx = blocks.length;
+    blocks.push(html);
+    return `⟦BLOCK:${idx}⟧`;
+  };
 
-    if (full.startsWith('http')) {
-      html += renderLink(full);
-    } else if (/^nostr:/i.test(full) || /^(npub1|nprofile1)/i.test(full)) {
-      html += renderNostrUri(full);
-    } else if (full.startsWith(':') && full.endsWith(':') && match[1]) {
-      html += renderShortcode(match[1], authorPubkey, emoji);
-    } else {
-      html += escapeHtml(full);
-    }
-
-    last = match.index + full.length;
+  let text = content;
+  for (const mention of [...mentions].sort((a, b) => b.start - a.start)) {
+    text = text.slice(0, mention.start) + placeholder(renderMentionHtml(mention)) + text.slice(mention.end);
   }
 
-  html += escapeHtml(text.slice(last));
-  return html;
+  text = text.replace(SHORTCODE_RE, (_full, code: string) =>
+    placeholder(renderShortcode(code, authorPubkey, emoji)),
+  );
+
+  NOSTR_URI_RE.lastIndex = 0;
+  text = text.replace(NOSTR_URI_RE, (full) => placeholder(renderNostrUri(full)));
+
+  text = convertWikilinks(text, placeholder);
+  text = convertHashtags(text, placeholder);
+
+  text = convertGreentext(text, placeholder);
+
+  return { text, blocks };
+}
+
+function restorePlaceholders(html: string, blocks: string[]): string {
+  return html.replace(PLACEHOLDER_RE, (_m, idx: string) => blocks[Number(idx)] ?? '');
+}
+
+/** 4chan greentext: `>word` with no space after `>`. `> quote` stays a normal blockquote. */
+function convertGreentext(text: string, placeholder: (html: string) => string): string {
+  const lines = text.split('\n');
+  const out: string[] = [];
+  let block: string[] = [];
+
+  const flush = (): void => {
+    if (block.length === 0) return;
+    const html = block.map((content) => `&gt;${escapeHtml(content)}`).join('<br>');
+    out.push(placeholder(`<span class="greentext">${html}</span>`));
+    block = [];
+  };
+
+  for (const line of lines) {
+    const match = line.match(GREENTEXT_LINE);
+    if (match) {
+      block.push(match[1] ?? '');
+    } else {
+      flush();
+      out.push(line);
+    }
+  }
+  flush();
+  return out.join('\n');
+}
+
+/** Fallback when marked turns greentext into blockquotes anyway. */
+function postProcessGreentext(html: string): string {
+  const blockPattern =
+    /(<blockquote[^>]*>\s*<p[^>]*>(?:&gt;|>)?([^\s<][^<]*?)<\/p>\s*<\/blockquote>)(\s*<blockquote[^>]*>\s*<p[^>]*>(?:&gt;|>)?([^\s<][^<]*?)<\/p>\s*<\/blockquote>)*/g;
+
+  return html.replace(blockPattern, (match) => {
+    const contentPattern = /<blockquote[^>]*>\s*<p[^>]*>(?:&gt;|>)?([^\s<][^<]*?)<\/p>\s*<\/blockquote>/g;
+    const contents: string[] = [];
+    let contentMatch: RegExpExecArray | null;
+    while ((contentMatch = contentPattern.exec(match)) !== null) {
+      contents.push(contentMatch[1] ?? '');
+    }
+    if (contents.length === 0) return match;
+    const combined = contents.map((c) => `&gt;${escapeHtml(c)}`).join('<br>');
+    return `<span class="greentext">${combined}</span>`;
+  });
 }
 
 export async function renderPostBody(
@@ -156,57 +302,10 @@ export async function renderPostBody(
   emoji: EmojiResolver,
 ): Promise<string> {
   const normalized = content.replace(/\r\n/g, '\n');
-
-  const mediaBlocks: string[] = [];
-  const withPlaceholders = normalized.replace(MD_IMAGE_RE, (_m, alt: string, url: string) => {
-    const idx = mediaBlocks.length;
-    mediaBlocks.push(renderMedia(url, alt));
-    return `\x00MEDIA${idx}\x00`;
-  });
-
-  const mentions = await resolveMentions(withPlaceholders);
-
-  let offset = 0;
-  const lines = withPlaceholders.split('\n');
-  const htmlParts: string[] = [];
-
-  for (const line of lines) {
-    const lineStart = offset;
-    const lineEnd = offset + line.length;
-    const lineMentions = mentions
-      .filter((m) => m.start >= lineStart && m.end <= lineEnd)
-      .map((m) => ({
-        ...m,
-        start: m.start - lineStart,
-        end: m.end - lineStart,
-      }));
-
-    let rendered = renderSegmentWithMentions(line, authorPubkey, emoji, lineMentions);
-    rendered = rendered.replace(/\x00MEDIA(\d+)\x00/g, (_m, idx: string) => mediaBlocks[Number(idx)] ?? '');
-    htmlParts.push(rendered);
-    offset = lineEnd + 1;
-  }
-
-  return htmlParts.join('<br />');
-}
-
-function renderSegmentWithMentions(
-  text: string,
-  authorPubkey: string,
-  emoji: EmojiResolver,
-  mentions: Awaited<ReturnType<typeof resolveMentions>>,
-): string {
-  if (!mentions.length) return renderSegmentTokens(text, authorPubkey, emoji);
-
-  let html = '';
-  let last = 0;
-  for (const mention of mentions) {
-    html += renderSegmentTokens(text.slice(last, mention.start), authorPubkey, emoji);
-    html += renderMentionHtml(mention);
-    last = mention.end;
-  }
-  html += renderSegmentTokens(text.slice(last), authorPubkey, emoji);
-  return html;
+  const mentions = await resolveMentions(normalized);
+  const { text, blocks } = applyPlaceholders(normalized, mentions, authorPubkey, emoji);
+  const html = marked.parse(text, { async: false }) as string;
+  return postProcessGreentext(restorePlaceholders(html, blocks));
 }
 
 export async function renderPostBodies(
