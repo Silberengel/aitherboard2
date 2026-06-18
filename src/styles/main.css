@@ -1,0 +1,182 @@
+/* 4chan-adjacent minimal styling */
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html {
+  font-size: 13px;
+}
+
+body {
+  margin: 0;
+  font-family: arial, helvetica, sans-serif;
+  background: #eef2ff;
+  color: #000;
+  line-height: 1.4;
+}
+
+a {
+  color: #00e;
+  text-decoration: none;
+}
+
+a:hover {
+  text-decoration: underline;
+}
+
+#app {
+  max-width: 960px;
+  margin: 0 auto;
+  padding: 8px;
+}
+
+.site-header {
+  background: #d6daf0;
+  border: 1px solid #b7c5d9;
+  padding: 8px 12px;
+  margin-bottom: 8px;
+}
+
+.site-header.compact h1 {
+  font-size: 1.1rem;
+  margin: 0;
+}
+
+.site-header h1 {
+  margin: 0 0 4px;
+  font-size: 1.4rem;
+}
+
+.tagline {
+  margin: 0;
+  color: #34345c;
+  font-size: 0.85rem;
+}
+
+.panel {
+  background: #fff;
+  border: 1px solid #b7c5d9;
+  padding: 8px;
+}
+
+.toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  margin-bottom: 8px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid #d6daf0;
+}
+
+.toolbar button {
+  background: #d6daf0;
+  border: 1px solid #b7c5d9;
+  padding: 2px 8px;
+  cursor: pointer;
+  font: inherit;
+}
+
+.toolbar button.active {
+  background: #b7c5d9;
+  font-weight: bold;
+}
+
+.btn {
+  margin-left: auto;
+  background: #d6daf0 !important;
+}
+
+table {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+th,
+td {
+  text-align: left;
+  padding: 4px 6px;
+  border-bottom: 1px solid #eee;
+}
+
+th {
+  background: #d6daf0;
+  font-weight: bold;
+}
+
+.num {
+  text-align: center;
+  width: 4rem;
+}
+
+.mono {
+  font-family: monospace;
+  font-size: 0.92em;
+}
+
+.muted {
+  color: #707070;
+}
+
+.error {
+  color: #c00;
+}
+
+.breadcrumb {
+  margin-bottom: 8px;
+  font-size: 0.92rem;
+}
+
+.post {
+  margin-bottom: 12px;
+  padding: 8px;
+  background: #f6f6f6;
+  border: 1px solid #d9d9d9;
+}
+
+.post.op {
+  background: #fff;
+}
+
+.post-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 4px;
+  font-size: 0.92rem;
+}
+
+.post-meta .name {
+  color: #117743;
+  font-weight: bold;
+}
+
+.post-title {
+  margin: 4px 0 8px;
+  font-size: 1.1rem;
+}
+
+.post-body {
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.replies .post {
+  background: #fff;
+}
+
+.site-footer {
+  margin-top: 12px;
+  font-size: 0.85rem;
+  color: #707070;
+}
+
+@media (max-width: 600px) {
+  .thread-list th:nth-child(3),
+  .thread-list td:nth-child(3) {
+    display: none;
+  }
+}

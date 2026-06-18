@@ -1,0 +1,160 @@
+import {
+  type Event,
+  type Filter,
+  SimplePool,
+  nip19,
+} from 'nostr-tools';
+import { eventCache } from '../cache/event-cache';
+import { KIND, loadSettings, type ThreadStats } from '../types';
+
+class NostrClient {
+  private pool = new SimplePool();
+
+  get relays(): string[] {
+    return loadSettings().relays;
+  }
+
+  async fetchEvents(filters: Filter[], useCache = true): Promise<Event[]> {
+    await eventCache.whenReady();
+
+    if (useCache) {
+      // Return cached hits immediately for id-scoped filters; still fetch fresh from relays.
+      const idFilter = filters.find((f) => f.ids?.length);
+      if (idFilter?.ids) {
+        const cached = eventCache.getMany(idFilter.ids);
+        if (cached.length === idFilter.ids.length) {
+          void this.fetchFromRelays(filters).then((fresh) => eventCache.putMany(fresh));
+          return cached;
+        }
+      }
+    }
+
+    const events = await this.fetchFromRelays(filters);
+    eventCache.putMany(events);
+    return events;
+  }
+
+  private async fetchFromRelays(filters: Filter[]): Promise<Event[]> {
+    const batches = await Promise.all(
+      filters.map((filter) => this.pool.querySync(this.relays, filter)),
+    );
+    const byId = new Map<string, Event>();
+    for (const batch of batches) {
+      for (const event of batch) byId.set(event.id, event);
+    }
+    return [...byId.values()];
+  }
+
+  async fetchThread(threadId: string): Promise<Event | null> {
+    const events = await this.fetchEvents([{ ids: [threadId], kinds: [KIND.THREAD] }]);
+    return events[0] ?? null;
+  }
+
+  async fetchBoardThreads(board: string, limit = 100): Promise<Event[]> {
+    await eventCache.whenReady();
+
+    const cached = eventCache
+      .getByKind(KIND.THREAD)
+      .filter((e) => e.tags.some((t) => t[0] === 't' && t[1] === board))
+      .slice(0, limit);
+
+    const fresh = await this.fetchFromRelays([
+      { kinds: [KIND.THREAD], '#t': [board], limit },
+    ]);
+    eventCache.putMany(fresh);
+
+    const byId = new Map<string, Event>();
+    for (const e of [...cached, ...fresh]) byId.set(e.id, e);
+    return [...byId.values()].sort((a, b) => b.created_at - a.created_at);
+  }
+
+  async fetchComments(threadId: string): Promise<Event[]> {
+    await eventCache.whenReady();
+
+    const cached = eventCache.getCommentsForThread(threadId);
+    const fresh = await this.fetchFromRelays([
+      { kinds: [KIND.COMMENT], '#E': [threadId], limit: 500 },
+    ]);
+    eventCache.putMany(fresh);
+
+    const byId = new Map<string, Event>();
+    for (const e of [...cached, ...fresh]) byId.set(e.id, e);
+    return [...byId.values()].sort((a, b) => a.created_at - b.created_at);
+  }
+
+  async fetchProfiles(pubkeys: string[]): Promise<Map<string, Event>> {
+    const unique = [...new Set(pubkeys)];
+    if (unique.length === 0) return new Map();
+
+    const events = await this.fetchEvents([
+      { kinds: [KIND.METADATA], authors: unique, limit: unique.length },
+    ]);
+
+    const map = new Map<string, Event>();
+    for (const e of events) map.set(e.pubkey, e);
+    return map;
+  }
+
+  async discoverBoards(limit = 200): Promise<string[]> {
+    await eventCache.whenReady();
+
+    const cached = eventCache.getByKind(KIND.THREAD).slice(0, limit);
+    const fresh = await this.fetchFromRelays([{ kinds: [KIND.THREAD], limit }]);
+    eventCache.putMany(fresh);
+
+    const counts = new Map<string, number>();
+    for (const e of [...cached, ...fresh]) {
+      for (const t of e.tags) {
+        if (t[0] !== 't' || !t[1]) continue;
+        counts.set(t[1], (counts.get(t[1]) ?? 0) + 1);
+      }
+    }
+
+    return [...counts.entries()]
+      .sort((a, b) => b[1] - a[1])
+      .map(([tag]) => tag);
+  }
+
+  computeThreadStats(threads: Event[], comments: Event[]): Map<string, ThreadStats> {
+    const stats = new Map<string, ThreadStats>();
+
+    for (const thread of threads) {
+      stats.set(thread.id, { replyCount: 0, lastBump: thread.created_at });
+    }
+
+    for (const comment of comments) {
+      const root = comment.tags.find((t) => t[0] === 'E' && t[1]);
+      if (!root?.[1]) continue;
+      const s = stats.get(root[1]);
+      if (!s) continue;
+      s.replyCount += 1;
+      s.lastBump = Math.max(s.lastBump, comment.created_at);
+    }
+
+    return stats;
+  }
+
+  displayName(profile: Event | undefined, pubkey: string): string {
+    if (!profile) return `${pubkey.slice(0, 8)}…`;
+    try {
+      const meta = JSON.parse(profile.content) as { name?: string; display_name?: string };
+      return meta.display_name || meta.name || `${pubkey.slice(0, 8)}…`;
+    } catch {
+      return `${pubkey.slice(0, 8)}…`;
+    }
+  }
+
+  npub(pubkey: string): string {
+    try {
+      return nip19.npubEncode(pubkey);
+    } catch {
+      return pubkey;
+    }
+  }
+
+  close(): void {
+    this.pool.close(this.relays);
+  }
+}
+
+export const nostr = new NostrClient();
