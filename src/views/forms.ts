@@ -48,7 +48,11 @@ export function replyFormHtml(): string {
   const includeClient = loadClientTagPreference();
   return `
     <form class="compose-form" id="reply-form">
-      <h3>Post a reply</h3>
+      <h3 id="reply-form-title">Post a reply</h3>
+      <p class="reply-context" id="reply-context" hidden>
+        Replying to <strong id="reply-context-label"></strong>
+        <button type="button" class="reply-context-clear" data-action="clear-reply-target" title="Reply to thread">×</button>
+      </p>
       <div class="form-row">
         <label for="reply-content">Comment</label>
         ${mediaAttachHtml()}
@@ -62,6 +66,27 @@ export function replyFormHtml(): string {
       </div>
     </form>
   `;
+}
+
+export type ReplyTarget = { id: string; pubkey: string; kind: number; label: string };
+
+function updateReplyTargetUi(form: HTMLFormElement, target: ReplyTarget | null): void {
+  const context = form.querySelector<HTMLElement>('#reply-context');
+  const label = form.querySelector('#reply-context-label');
+  const title = form.querySelector('#reply-form-title');
+  if (!context || !label || !title) return;
+
+  if (target) {
+    context.hidden = false;
+    label.textContent = target.label;
+    title.textContent = 'Post a reply';
+    form.dataset.replyTo = target.id;
+  } else {
+    context.hidden = true;
+    label.textContent = '';
+    title.textContent = 'Post a reply';
+    delete form.dataset.replyTo;
+  }
 }
 
 function setFormStatus(form: HTMLFormElement, message: string, isError = false): void {
@@ -174,15 +199,44 @@ export function bindNewThreadForm(
 export function bindReplyForm(
   root: ParentNode,
   thread: { id: string; pubkey: string; kind: number },
+  replyTargets: ReplyTarget[],
   onSuccess: () => void,
 ): void {
   const form = root.querySelector<HTMLFormElement>('#reply-form');
   if (!form) return;
 
+  const targets = new Map<string, ReplyTarget>();
+  for (const target of replyTargets) {
+    targets.set(target.id, target);
+  }
+
+  let replyTarget: ReplyTarget | null = null;
+
+  const setReplyTarget = (target: ReplyTarget | null): void => {
+    replyTarget = target;
+    updateReplyTargetUi(form, target);
+  };
+
   bindClientTagToggle(form);
   bindMediaAttach(form, '[name="content"]', (msg, isError) => setFormStatus(form, msg, isError));
   bindClearButton(form, { clearTitle: false });
   bindComposeTextarea(form);
+
+  form.querySelector('[data-action="clear-reply-target"]')?.addEventListener('click', () => {
+    setReplyTarget(null);
+  });
+
+  root.querySelectorAll<HTMLButtonElement>('.post-id[data-reply-to]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const id = btn.dataset.replyTo;
+      if (!id) return;
+      const target = targets.get(id);
+      if (!target) return;
+      setReplyTarget(target);
+      form.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      form.querySelector<HTMLTextAreaElement>('[name="content"]')?.focus();
+    });
+  });
 
   form.addEventListener('submit', (e) => {
     e.preventDefault();
@@ -196,13 +250,18 @@ export function bindReplyForm(
       if (!content) return;
 
       const includeClientTag = readIncludeClientTag(form);
+      const parent =
+        replyTarget && replyTarget.id !== thread.id
+          ? { id: replyTarget.id, pubkey: replyTarget.pubkey, kind: replyTarget.kind }
+          : undefined;
 
       setFormBusy(form, true);
       setFormStatus(form, 'Signing & publishing…');
 
       try {
-        await publishComment({ thread, content, includeClientTag });
+        await publishComment({ thread, parent, content, includeClientTag });
         clearComposeForm(form, { clearTitle: false });
+        setReplyTarget(null);
         setFormStatus(form, 'Posted!');
         setFormBusy(form, false);
         onSuccess();

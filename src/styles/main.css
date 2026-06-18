@@ -499,6 +499,99 @@ body.media-player-open {
   background: #fff;
 }
 
+.post.post-highlight {
+  background: #f5dce1;
+}
+
+.post.op.post-highlight {
+  background: #f5dce1;
+}
+
+.post-meta .post-id {
+  border: none;
+  background: none;
+  padding: 0;
+  color: #34345c;
+  cursor: pointer;
+  text-decoration: none;
+  font: inherit;
+}
+
+.post-meta .post-id:hover {
+  color: #117743;
+  text-decoration: underline;
+}
+
+.post-meta .parent-ref {
+  color: #64748b;
+  text-decoration: none;
+  font-weight: bold;
+}
+
+.post-meta .parent-ref:hover {
+  color: #34345c;
+  text-decoration: underline;
+}
+
+.post-ref-preview {
+  position: fixed;
+  z-index: 100;
+  max-width: min(420px, calc(100vw - 16px));
+  padding: 8px;
+  background: #ffffea;
+  border: 1px solid #b7c5d9;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.15);
+  pointer-events: none;
+  overflow: hidden;
+}
+
+.post-ref-preview[hidden] {
+  display: none !important;
+}
+
+.post-ref-preview .post-meta {
+  margin-bottom: 4px;
+  font-size: 0.85rem;
+}
+
+.post-ref-preview .post-title {
+  margin: 0 0 4px;
+  font-size: 0.95rem;
+}
+
+.post-ref-preview .post-body {
+  max-height: 240px;
+  overflow: auto;
+  font-size: 0.9rem;
+}
+
+.post-ref-preview .post-body img,
+.post-ref-preview .post-body video {
+  max-height: 120px;
+  max-width: 100%;
+}
+
+.reply-context {
+  margin: 0 0 8px;
+  font-size: 0.9rem;
+  color: #34345c;
+}
+
+.reply-context-clear {
+  margin-left: 6px;
+  border: none;
+  background: none;
+  color: #707070;
+  cursor: pointer;
+  font-size: 1rem;
+  line-height: 1;
+  padding: 0 4px;
+}
+
+.reply-context-clear:hover {
+  color: #34345c;
+}
+
 .site-footer {
   margin-top: 12px;
   font-size: 0.85rem;

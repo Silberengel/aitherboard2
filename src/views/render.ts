@@ -2,17 +2,20 @@ import type { Event } from 'nostr-tools';
 import { eventCache } from '../cache/event-cache';
 import { renderPostBodies } from '../content/render';
 import { buildEmojiLookup } from '../nostr/emoji';
+import { getCommentParentId } from '../nostr/comments';
 import { nostr } from '../nostr/client';
 import { jumbleUserUrl } from '../nostr/jumble-links';
 import { nip05FromProfile } from '../nostr/profiles';
 import { navigate } from '../router';
-import { escapeHtml, formatTime, truncate } from '../types';
+import { escapeHtml, formatTime, shortId, truncate } from '../types';
 import {
   bindNewThreadForm,
   bindReplyForm,
   newThreadFormHtml,
   replyFormHtml,
+  type ReplyTarget,
 } from './forms';
+import { bindThreadInteractions } from './thread-ui';
 
 export async function renderHome(root: HTMLElement): Promise<void> {
   root.innerHTML = `
@@ -89,6 +92,48 @@ function authorBadgeHtml(profile: Event | undefined, pubkey: string): string {
   const nip05 = nip05FromProfile(profile);
   const nip05Html = nip05 ? `<span class="nip05">${escapeHtml(nip05)}</span>` : '';
   return `<a class="name" href="${escapeHtml(jumbleUserUrl(npub))}" target="_blank" rel="noopener noreferrer" title="${escapeHtml(npub)}">${escapeHtml(name)}</a>${nip05Html}`;
+}
+
+function postIdButton(eventId: string): string {
+  return `<button type="button" class="post-id mono" data-reply-to="${escapeHtml(eventId)}" title="Reply to this event">${escapeHtml(shortId(eventId))}</button>`;
+}
+
+function parentRefHtml(parentId: string): string {
+  return `<a class="parent-ref" href="#post-${escapeHtml(parentId)}" data-post-ref="${escapeHtml(parentId)}">&gt;&gt;${escapeHtml(shortId(parentId))}</a>`;
+}
+
+function renderPostHeader(
+  event: Event,
+  profiles: Map<string, Event>,
+  parentId: string | null,
+): string {
+  return `
+    <div class="post-meta">
+      ${authorBadgeHtml(profiles.get(event.pubkey), event.pubkey)}
+      <span class="mono">${formatTime(event.created_at)}</span>
+      ${postIdButton(event.id)}
+      ${parentId ? parentRefHtml(parentId) : ''}
+    </div>
+  `;
+}
+
+function renderCommentsFlatHtml(
+  comments: Event[],
+  threadId: string,
+  profiles: Map<string, Event>,
+  bodies: Map<string, string>,
+): string {
+  const sorted = [...comments].sort((a, b) => a.created_at - b.created_at);
+  return sorted
+    .map(
+      (c) => `
+        <article class="post reply" id="post-${escapeHtml(c.id)}">
+          ${renderPostHeader(c, profiles, getCommentParentId(c, threadId))}
+          <div class="post-body">${bodies.get(c.id) ?? ''}</div>
+        </article>
+      `,
+    )
+    .join('');
 }
 
 export async function renderBoard(root: HTMLElement, tag: string): Promise<void> {
@@ -220,6 +265,21 @@ export async function renderThread(root: HTMLElement, id: string): Promise<void>
     const emoji = await buildEmojiLookup([thread, ...comments]);
     const bodies = await renderPostBodies([thread, ...comments], emoji);
 
+    const replyTargets: ReplyTarget[] = [
+      {
+        id: thread.id,
+        pubkey: thread.pubkey,
+        kind: thread.kind,
+        label: shortId(thread.id),
+      },
+      ...comments.map((c) => ({
+        id: c.id,
+        pubkey: c.pubkey,
+        kind: c.kind,
+        label: shortId(c.id),
+      })),
+    ];
+
     const header = root.querySelector('.site-header');
     if (header) {
       header.innerHTML = `<nav class="breadcrumb">${navTrail([
@@ -230,41 +290,25 @@ export async function renderThread(root: HTMLElement, id: string): Promise<void>
     }
 
     main.innerHTML = `
-      <article class="post op">
-        <div class="post-meta">
-          ${authorBadgeHtml(profiles.get(thread.pubkey), thread.pubkey)}
-          <span class="mono">${formatTime(thread.created_at)}</span>
-          <span class="mono">No. ${escapeHtml(id.slice(0, 8))}</span>
-        </div>
+      <article class="post op" id="post-${escapeHtml(thread.id)}">
+        ${renderPostHeader(thread, profiles, null)}
         <h2 class="post-title">${escapeHtml(threadTitle(thread))}</h2>
         <div class="post-body">${bodies.get(thread.id) ?? ''}</div>
       </article>
 
       <section class="panel replies">
         <div class="toolbar">
-          <span>${comments.length} replies</span>
+          <span>${comments.length} ${comments.length === 1 ? 'reply' : 'replies'}</span>
         </div>
         ${replyFormHtml()}
-        ${comments
-          .map(
-            (c, i) => `
-          <article class="post reply">
-            <div class="post-meta">
-              ${authorBadgeHtml(profiles.get(c.pubkey), c.pubkey)}
-              <span class="mono">${formatTime(c.created_at)}</span>
-              <span class="mono">No. ${i + 2}</span>
-            </div>
-            <div class="post-body">${bodies.get(c.id) ?? ''}</div>
-          </article>
-        `,
-          )
-          .join('')}
+        ${renderCommentsFlatHtml(comments, id, profiles, bodies)}
       </section>
     `;
 
-    bindReplyForm(main, thread, () => {
+    bindReplyForm(main, thread, replyTargets, () => {
       navigate({ page: 'thread', id });
     });
+    bindThreadInteractions(main);
   } catch (err) {
     main.innerHTML = `<p class="error">Failed to load: ${escapeHtml(String(err))}</p>`;
   }

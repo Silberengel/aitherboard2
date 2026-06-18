@@ -53,26 +53,43 @@ export async function publishThread(opts: {
 
 export async function publishComment(opts: {
   thread: { id: string; pubkey: string; kind: number };
+  parent?: { id: string; pubkey: string; kind: number };
   content: string;
   includeClientTag?: boolean;
 }): Promise<Event> {
-  const recipientInbox = await fetchRecipientInbox(opts.thread.pubkey);
-  const relays = await getWriteRelays(recipientInbox);
+  const extraInboxes: string[] = [];
+  const threadInbox = await fetchRecipientInbox(opts.thread.pubkey);
+  extraInboxes.push(...threadInbox);
+
+  if (opts.parent && opts.parent.pubkey !== opts.thread.pubkey) {
+    extraInboxes.push(...(await fetchRecipientInbox(opts.parent.pubkey)));
+  }
+
+  const relays = await getWriteRelays(extraInboxes);
   const relayHint = relays[0] ?? '';
+
+  const tags: string[][] = [
+    ['K', String(opts.thread.kind)],
+    ['E', opts.thread.id, relayHint, opts.thread.pubkey],
+    ['P', opts.thread.pubkey, relayHint],
+  ];
+
+  if (opts.parent && opts.parent.id !== opts.thread.id) {
+    tags.push(['e', opts.parent.id, relayHint, opts.parent.pubkey]);
+    tags.push(['k', String(opts.parent.kind)]);
+    tags.push(['p', opts.parent.pubkey, relayHint]);
+  }
+
+  tags.push(...(await contentMentionTags(opts.content)));
+  tags.push(...clientTags(opts.includeClientTag ?? false));
 
   const template: EventTemplate = {
     kind: KIND.COMMENT,
     created_at: Math.floor(Date.now() / 1000),
-    tags: [
-      ['K', String(opts.thread.kind)],
-      ['E', opts.thread.id, relayHint, opts.thread.pubkey],
-      ['P', opts.thread.pubkey, relayHint],
-      ...(await contentMentionTags(opts.content)),
-      ...clientTags(opts.includeClientTag ?? false),
-    ],
+    tags,
     content: opts.content,
   };
   const signed = await signEvent(template);
-  await publishEvent(signed, recipientInbox);
+  await publishEvent(signed, extraInboxes);
   return signed;
 }
