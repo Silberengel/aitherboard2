@@ -26,14 +26,17 @@ function parentRefAnchorHtml(parentId: string): string {
   return `<a class="parent-ref" href="#post-${escapeHtml(parentId)}" data-post-ref="${escapeHtml(parentId)}">&gt;&gt;${escapeHtml(shortId(parentId))}</a>`;
 }
 
-function parentRefThreadHtml(parentId: string): string {
-  return `<a class="parent-ref" href="${escapeHtml(threadUrl(parentId))}">&gt;&gt;thread</a>`;
+function parentRefThreadHtml(threadId: string, postId?: string | null): string {
+  return `<a class="parent-ref" href="${escapeHtml(threadUrl(threadId, postId ?? undefined))}">&gt;&gt;thread</a>`;
 }
 
 export interface PostHeaderOptions {
+  /** Parent post id (lowercase `e` tag), or scroll target in thread mode. */
   parentId?: string | null;
   /** 'anchor' for in-thread refs; 'thread' for notification thread links. */
   parentRefMode?: 'anchor' | 'thread';
+  /** Required when parentRefMode is 'thread'. */
+  threadId?: string;
   labelHtml?: string;
 }
 
@@ -43,12 +46,14 @@ export function renderPostHeader(
   votesHtml: string,
   opts: PostHeaderOptions = {},
 ): string {
-  const { parentId = null, parentRefMode = 'anchor', labelHtml } = opts;
+  const { parentId = null, parentRefMode = 'anchor', threadId, labelHtml } = opts;
   const parentRef =
-    parentId == null
-      ? ''
-      : parentRefMode === 'thread'
-        ? parentRefThreadHtml(parentId)
+    parentRefMode === 'thread'
+      ? threadId && parentId
+        ? parentRefThreadHtml(threadId, parentId)
+        : ''
+      : parentId == null
+        ? ''
         : parentRefAnchorHtml(parentId);
 
   return `

@@ -98,6 +98,7 @@ function renderPostNotification(
         {
           parentId: getCommentParentId(event, item.threadId),
           parentRefMode: 'thread',
+          threadId: item.threadId,
           labelHtml,
         },
       )}

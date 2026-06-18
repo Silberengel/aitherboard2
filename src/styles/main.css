@@ -416,6 +416,26 @@ table {
   word-break: break-word;
 }
 
+.thread-list .col-num {
+  width: 5.5rem;
+}
+
+.thread-list th.num {
+  width: 5.5rem;
+  text-align: center;
+  font-size: 0.85em;
+  line-height: 1.15;
+  padding: 4px 3px;
+}
+
+.thread-list td.num {
+  width: 5.5rem;
+  max-width: 5.5rem;
+  text-align: center;
+  white-space: nowrap;
+  padding: 4px 3px;
+}
+
 th,
 td {
   text-align: left;
@@ -430,7 +450,6 @@ th {
 
 .num {
   text-align: center;
-  width: 4rem;
 }
 
 .mono {
@@ -1417,9 +1436,19 @@ article.post.is-unread {
     column-gap: 6px;
   }
 
-  .num {
-    width: 2.75rem;
+  .thread-list th.num {
+    width: 5.5rem;
     padding: 4px 2px;
+  }
+
+  .thread-list td.num {
+    width: 5.5rem;
+    max-width: 5.5rem;
+    padding: 4px 2px;
+  }
+
+  .thread-list .col-num {
+    width: 5.5rem;
   }
 
   th,

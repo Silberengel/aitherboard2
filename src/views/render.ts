@@ -378,8 +378,13 @@ export async function renderBoard(root: HTMLElement, tag: string): Promise<void>
         : `
         <div class="table-wrap">
         <table class="thread-list">
+          <colgroup>
+            <col class="col-num" />
+            ${showScores ? '<col class="col-num" />' : ''}
+            <col class="col-subject" />
+          </colgroup>
           <thead>
-            <tr><th>Replies</th>${showScores ? '<th>Score</th>' : ''}<th>Subject</th></tr>
+            <tr><th class="num">Replies</th>${showScores ? '<th class="num">Score</th>' : ''}<th>Subject</th></tr>
           </thead>
           <tbody>
             ${sorted
