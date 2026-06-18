@@ -14,19 +14,28 @@ import { escapeHtml } from '../types';
 let cachedProfilePubkey: string | null = null;
 let initialized = false;
 
-function showIdentity(el: HTMLElement): void {
-  el.hidden = false;
+function bannerUserEl(): HTMLElement | null {
+  return document.getElementById('site-banner-user');
 }
 
-function hideIdentity(el: HTMLElement): void {
-  el.hidden = true;
-  el.replaceChildren();
-  el.classList.remove('anon');
-  el.removeAttribute('title');
+function identityEl(): HTMLElement | null {
+  return document.getElementById('site-identity');
+}
+
+function showBannerUser(): void {
+  bannerUserEl()?.removeAttribute('hidden');
+}
+
+function hideBannerUser(): void {
+  const wrap = bannerUserEl();
+  if (!wrap) return;
+  wrap.hidden = true;
+  identityEl()?.replaceChildren();
+  identityEl()?.classList.remove('anon');
+  identityEl()?.removeAttribute('title');
 }
 
 function renderIdentity(el: HTMLElement, name: string, pubkey: string, opts: { anon: boolean; link: boolean }): void {
-  showIdentity(el);
   el.classList.toggle('anon', opts.anon);
   el.title = opts.link ? nostr.npub(pubkey) : name;
   if (opts.link) {
@@ -38,7 +47,7 @@ function renderIdentity(el: HTMLElement, name: string, pubkey: string, opts: { a
 }
 
 export async function updateSiteBannerIdentity(): Promise<void> {
-  const el = document.getElementById('site-identity');
+  const el = identityEl();
   if (!el) return;
 
   await resolveSigningIdentity();
@@ -46,26 +55,27 @@ export async function updateSiteBannerIdentity(): Promise<void> {
   if (usesSessionIdentity()) {
     const pubkey = getActivePubkey();
     cachedProfilePubkey = null;
+    showBannerUser();
     renderIdentity(el, anonDisplayName(pubkey), pubkey, { anon: true, link: false });
     return;
   }
 
   if (extensionNeedsUnlock()) {
     cachedProfilePubkey = null;
-    hideIdentity(el);
-    el.title = 'Click to connect your Nostr extension';
+    hideBannerUser();
     return;
   }
 
   if (!usesExtensionIdentity()) {
     cachedProfilePubkey = null;
-    hideIdentity(el);
+    hideBannerUser();
     return;
   }
 
   const pubkey = getActivePubkey();
-  if (cachedProfilePubkey === pubkey && !el.hidden) return;
+  if (cachedProfilePubkey === pubkey && !bannerUserEl()?.hidden) return;
 
+  showBannerUser();
   const profiles = await nostr.fetchProfiles([pubkey]);
   cachedProfilePubkey = pubkey;
   const name = nostr.displayName(profiles.get(pubkey), pubkey);
@@ -73,7 +83,7 @@ export async function updateSiteBannerIdentity(): Promise<void> {
 }
 
 function bindRetryOnClick(): void {
-  const el = document.getElementById('site-identity');
+  const el = identityEl();
   if (!el || el.dataset.bound) return;
   el.dataset.bound = '1';
   el.addEventListener('click', (e) => {

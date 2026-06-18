@@ -57,7 +57,14 @@
     <div class="site-shell">
       <div class="site-banner">
         <img src="/aither.png" alt="aitherboard banner" width="960" height="192" />
-        <div class="site-banner-identity" id="site-identity" hidden></div>
+        <div class="site-banner-user" id="site-banner-user" hidden>
+          <a href="#/notifications" class="site-banner-notifications" id="site-notifications" title="Notifications" aria-label="Notifications">
+            <svg class="icon-bell" width="16" height="16" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+              <path fill="currentColor" d="M12 22a2.5 2.5 0 0 0 2.45-2h-4.9A2.5 2.5 0 0 0 12 22Zm7-6V11a7 7 0 0 0-6-6.92V4a1 1 0 1 0-2 0v.08A7 7 0 0 0 5 11v5l-2 2v1h18v-1l-2-2Z"/>
+            </svg>
+          </a>
+          <div class="site-banner-identity" id="site-identity"></div>
+        </div>
       </div>
       <div id="app"></div>
       <footer class="site-footer" id="site-footer">

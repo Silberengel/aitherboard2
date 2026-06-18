@@ -11,6 +11,7 @@ import {
 import { onRouteChange, parseRoute, type Route } from './router';
 import { initMediaPlayer } from './views/media-player';
 import { renderBoard, renderHome, renderThread } from './views/render';
+import { renderNotifications } from './views/notifications';
 import { initSiteBannerIdentity, updateSiteBannerIdentity } from './views/site-banner-identity';
 import { updateSiteFooter } from './views/site-footer';
 
@@ -19,6 +20,7 @@ const app = document.getElementById('app')!;
 function routeKey(route: Route): string {
   if (route.page === 'home') return 'home';
   if (route.page === 'board') return `board:${route.tag}`;
+  if (route.page === 'notifications') return 'notifications';
   return `thread:${route.id}`;
 }
 
@@ -37,6 +39,8 @@ async function render(): Promise<void> {
     await renderBoard(app, route.tag);
   } else if (route.page === 'thread') {
     await renderThread(app, route.id);
+  } else if (route.page === 'notifications') {
+    await renderNotifications(app);
   }
 
   if (keepScroll) window.scrollTo(0, scrollY);
