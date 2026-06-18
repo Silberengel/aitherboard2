@@ -16,6 +16,7 @@ import {
   type ReplyTarget,
 } from './forms';
 import { bindThreadInteractions } from './thread-ui';
+import { siteFooterHtml } from '../version';
 
 export async function renderHome(root: HTMLElement): Promise<void> {
   root.innerHTML = `
@@ -28,9 +29,7 @@ export async function renderHome(root: HTMLElement): Promise<void> {
         <h2>Boards</h2>
         <p class="muted">Loading boards…</p>
       </section>
-      <footer class="site-footer">
-        <span id="cache-info"></span>
-      </footer>
+      ${siteFooterHtml('<span id="cache-info"></span>')}
     </main>
   `;
 
@@ -152,6 +151,7 @@ export async function renderBoard(root: HTMLElement, tag: string): Promise<void>
         <p class="muted">Loading threads…</p>
       </section>
     </main>
+    ${siteFooterHtml()}
   `;
 
   const panel = root.querySelector('.panel')!;
@@ -246,6 +246,7 @@ export async function renderThread(root: HTMLElement, id: string): Promise<void>
       <h1><a href="#/">aitherboard</a></h1>
     </header>
     <main><p class="muted">Loading thread…</p></main>
+    ${siteFooterHtml()}
   `;
 
   const main = root.querySelector('main')!;

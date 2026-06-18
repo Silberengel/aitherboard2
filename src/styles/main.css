@@ -593,9 +593,23 @@ body.media-player-open {
 }
 
 .site-footer {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem 0.75rem;
+  align-items: baseline;
   margin-top: 12px;
   font-size: 0.85rem;
   color: #707070;
+}
+
+.app-version {
+  font-variant-numeric: tabular-nums;
+}
+
+.site-footer-extra:not(:empty)::before {
+  content: '·';
+  margin-right: 0.75rem;
+  color: #b7c5d9;
 }
 
 .compose-form {
