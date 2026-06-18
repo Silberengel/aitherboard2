@@ -4,6 +4,7 @@ import {
   SimplePool,
   nip19,
 } from 'nostr-tools';
+import { displayNameFromProfile } from './profiles';
 import { eventCache } from '../cache/event-cache';
 import { KIND, loadSettings, type ThreadStats } from '../types';
 
@@ -135,13 +136,7 @@ class NostrClient {
   }
 
   displayName(profile: Event | undefined, pubkey: string): string {
-    if (!profile) return `${pubkey.slice(0, 8)}…`;
-    try {
-      const meta = JSON.parse(profile.content) as { name?: string; display_name?: string };
-      return meta.display_name || meta.name || `${pubkey.slice(0, 8)}…`;
-    } catch {
-      return `${pubkey.slice(0, 8)}…`;
-    }
+    return displayNameFromProfile(profile, pubkey);
   }
 
   npub(pubkey: string): string {

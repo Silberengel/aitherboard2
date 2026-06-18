@@ -1,5 +1,6 @@
 import type { Event } from 'nostr-tools';
 import * as nodeEmoji from 'node-emoji';
+import { resolveMentions, renderMentionHtml } from '../nostr/mentions';
 import { escapeHtml } from '../types';
 import type { EmojiResolver } from '../nostr/emoji';
 
@@ -99,7 +100,7 @@ function renderShortcode(code: string, authorPubkey: string, emoji: EmojiResolve
   return escapeHtml(token);
 }
 
-function renderSegment(text: string, authorPubkey: string, emoji: EmojiResolver): string {
+function renderSegmentTokens(text: string, authorPubkey: string, emoji: EmojiResolver): string {
   if (!text) return '';
 
   let html = '';
@@ -126,14 +127,13 @@ function renderSegment(text: string, authorPubkey: string, emoji: EmojiResolver)
   return html;
 }
 
-export function renderPostBody(
+export async function renderPostBody(
   content: string,
   authorPubkey: string,
   emoji: EmojiResolver,
-): string {
+): Promise<string> {
   const normalized = content.replace(/\r\n/g, '\n');
 
-  // Markdown media links first (replace with placeholders to avoid double-processing)
   const mediaBlocks: string[] = [];
   const withPlaceholders = normalized.replace(MD_IMAGE_RE, (_m, alt: string, url: string) => {
     const idx = mediaBlocks.length;
@@ -141,25 +141,60 @@ export function renderPostBody(
     return `\x00MEDIA${idx}\x00`;
   });
 
-  const lines = withPlaceholders.split('\n');
-  const html = lines
-    .map((line) => {
-      let rendered = renderSegment(line, authorPubkey, emoji);
-      rendered = rendered.replace(/\x00MEDIA(\d+)\x00/g, (_m, idx: string) => mediaBlocks[Number(idx)] ?? '');
-      return rendered;
-    })
-    .join('<br />');
+  const mentions = await resolveMentions(withPlaceholders);
 
+  let offset = 0;
+  const lines = withPlaceholders.split('\n');
+  const htmlParts: string[] = [];
+
+  for (const line of lines) {
+    const lineStart = offset;
+    const lineEnd = offset + line.length;
+    const lineMentions = mentions
+      .filter((m) => m.start >= lineStart && m.end <= lineEnd)
+      .map((m) => ({
+        ...m,
+        start: m.start - lineStart,
+        end: m.end - lineStart,
+      }));
+
+    let rendered = renderSegmentWithMentions(line, authorPubkey, emoji, lineMentions);
+    rendered = rendered.replace(/\x00MEDIA(\d+)\x00/g, (_m, idx: string) => mediaBlocks[Number(idx)] ?? '');
+    htmlParts.push(rendered);
+    offset = lineEnd + 1;
+  }
+
+  return htmlParts.join('<br />');
+}
+
+function renderSegmentWithMentions(
+  text: string,
+  authorPubkey: string,
+  emoji: EmojiResolver,
+  mentions: Awaited<ReturnType<typeof resolveMentions>>,
+): string {
+  if (!mentions.length) return renderSegmentTokens(text, authorPubkey, emoji);
+
+  let html = '';
+  let last = 0;
+  for (const mention of mentions) {
+    html += renderSegmentTokens(text.slice(last, mention.start), authorPubkey, emoji);
+    html += renderMentionHtml(mention);
+    last = mention.end;
+  }
+  html += renderSegmentTokens(text.slice(last), authorPubkey, emoji);
   return html;
 }
 
-export function renderPostBodies(
+export async function renderPostBodies(
   events: Event[],
   emoji: EmojiResolver,
-): Map<string, string> {
+): Promise<Map<string, string>> {
   const out = new Map<string, string>();
-  for (const event of events) {
-    out.set(event.id, renderPostBody(event.content, event.pubkey, emoji));
-  }
+  await Promise.all(
+    events.map(async (event) => {
+      out.set(event.id, await renderPostBody(event.content, event.pubkey, emoji));
+    }),
+  );
   return out;
 }

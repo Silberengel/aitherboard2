@@ -200,6 +200,18 @@ th {
   font-weight: bold;
 }
 
+.post-meta .nip05 {
+  color: #888;
+  font-size: 0.85em;
+  font-weight: normal;
+}
+
+.post-meta .nip05::before {
+  content: '·';
+  margin-right: 8px;
+  color: #bbb;
+}
+
 .post-title {
   margin: 4px 0 8px;
   font-size: 1.1rem;
@@ -249,6 +261,12 @@ th {
 
 .post-body a {
   word-break: break-all;
+}
+
+.post-body a.mention {
+  color: #117743;
+  font-weight: bold;
+  word-break: break-word;
 }
 
 .replies .post {

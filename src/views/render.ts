@@ -1,7 +1,9 @@
+import type { Event } from 'nostr-tools';
 import { eventCache } from '../cache/event-cache';
 import { renderPostBodies } from '../content/render';
 import { buildEmojiLookup } from '../nostr/emoji';
 import { nostr } from '../nostr/client';
+import { nip05FromProfile } from '../nostr/profiles';
 import { navigate } from '../router';
 import { escapeHtml, formatTime, truncate } from '../types';
 import {
@@ -78,6 +80,13 @@ function boardLink(tag: string): string {
 
 function navTrail(parts: string[]): string {
   return parts.join('<span class="nav-sep"> / </span>');
+}
+
+function authorBadgeHtml(profile: Event | undefined, pubkey: string): string {
+  const name = nostr.displayName(profile, pubkey);
+  const nip05 = nip05FromProfile(profile);
+  const nip05Html = nip05 ? `<span class="nip05">${escapeHtml(nip05)}</span>` : '';
+  return `<span class="name">${escapeHtml(name)}</span>${nip05Html}`;
 }
 
 export async function renderBoard(root: HTMLElement, tag: string): Promise<void> {
@@ -206,9 +215,8 @@ export async function renderThread(root: HTMLElement, id: string): Promise<void>
     const pubkeys = [thread.pubkey, ...comments.map((c) => c.pubkey)];
     const profiles = await nostr.fetchProfiles(pubkeys);
 
-    const opName = nostr.displayName(profiles.get(thread.pubkey), thread.pubkey);
     const emoji = await buildEmojiLookup([thread, ...comments]);
-    const bodies = renderPostBodies([thread, ...comments], emoji);
+    const bodies = await renderPostBodies([thread, ...comments], emoji);
 
     const header = root.querySelector('.site-header');
     if (header) {
@@ -222,7 +230,7 @@ export async function renderThread(root: HTMLElement, id: string): Promise<void>
     main.innerHTML = `
       <article class="post op">
         <div class="post-meta">
-          <span class="name">${escapeHtml(opName)}</span>
+          ${authorBadgeHtml(profiles.get(thread.pubkey), thread.pubkey)}
           <span class="mono">${formatTime(thread.created_at)}</span>
           <span class="mono">No. ${escapeHtml(id.slice(0, 8))}</span>
         </div>
@@ -240,7 +248,7 @@ export async function renderThread(root: HTMLElement, id: string): Promise<void>
             (c, i) => `
           <article class="post reply">
             <div class="post-meta">
-              <span class="name">${escapeHtml(nostr.displayName(profiles.get(c.pubkey), c.pubkey))}</span>
+              ${authorBadgeHtml(profiles.get(c.pubkey), c.pubkey)}
               <span class="mono">${formatTime(c.created_at)}</span>
               <span class="mono">No. ${i + 2}</span>
             </div>

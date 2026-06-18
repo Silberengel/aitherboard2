@@ -30,7 +30,7 @@ export function newThreadFormHtml(board: string): string {
       <div class="form-row">
         <label for="thread-content">Comment</label>
         ${mediaAttachHtml()}
-        <textarea id="thread-content" name="content" rows="8" placeholder="Write your post. Paste screenshots here or use Upload media."></textarea>
+        <textarea id="thread-content" name="content" rows="8" placeholder="Mention with @user@domain.com, @npub1…, or nostr:npub1…"></textarea>
       </div>
       ${clientTagToggleHtml(includeClient)}
       <div class="form-actions">
@@ -51,7 +51,7 @@ export function replyFormHtml(): string {
       <div class="form-row">
         <label for="reply-content">Comment</label>
         ${mediaAttachHtml()}
-        <textarea id="reply-content" name="content" rows="6" required placeholder="Write your reply. Paste screenshots here or use Upload media."></textarea>
+        <textarea id="reply-content" name="content" rows="6" required placeholder="Mention with @user@domain.com, @npub1…, or nostr:npub1…"></textarea>
       </div>
       ${clientTagToggleHtml(includeClient)}
       <div class="form-actions">
