@@ -144,18 +144,25 @@ export class EventCache {
   }
 
   get(id: string): Event | undefined {
-    if (isTombstoned(id)) return undefined;
-    const record = this.records.get(id);
+    const record = this.touchAccess(id);
     if (!record) return undefined;
-
-    record.lastAccessed = Date.now();
-    this.touch(id);
     void this.db?.put(STORE, record);
     return record.event;
   }
 
   getMany(ids: string[]): Event[] {
-    return ids.map((id) => this.peek(id)).filter((e): e is Event => e !== undefined);
+    const touched: CachedEventRecord[] = [];
+    const out: Event[] = [];
+
+    for (const id of ids) {
+      const record = this.touchAccess(id);
+      if (!record) continue;
+      touched.push(record);
+      out.push(record.event);
+    }
+
+    void this.persistRecords(touched);
+    return out;
   }
 
   getByKind(kind: number): Event[] {
@@ -271,6 +278,22 @@ export class EventCache {
 
   size(): number {
     return this.records.size;
+  }
+
+  private touchAccess(id: string): CachedEventRecord | undefined {
+    if (isTombstoned(id)) return undefined;
+    const record = this.records.get(id);
+    if (!record) return undefined;
+    record.lastAccessed = Date.now();
+    this.touch(id);
+    return record;
+  }
+
+  private async persistRecords(records: CachedEventRecord[]): Promise<void> {
+    if (!this.db || records.length === 0) return;
+    const tx = this.db.transaction(STORE, 'readwrite');
+    await Promise.all(records.map((record) => tx.store.put(record)));
+    await tx.done;
   }
 
   private touch(id: string): void {
