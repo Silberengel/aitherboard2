@@ -21,7 +21,7 @@ const REACTION_CHUNK = 15;
 export interface FetchOpts {
   /** When true, always query relays even if cache has matches. */
   forceRelay?: boolean;
-  /** When true, return cache hits immediately and refresh relays in the background. */
+  /** When true, return cache hits without waiting for relays (caller must re-fetch for completeness). */
   cacheFirst?: boolean;
 }
 
@@ -95,10 +95,7 @@ class NostrClient {
         continue;
       }
 
-      const cacheFirst =
-        opts?.cacheFirst ??
-        (filter.since != null || (filter.authors?.length ?? 0) > 0);
-      const skipRelay = !forceRelay && cacheFirst && cached.length > 0;
+      const skipRelay = !forceRelay && opts?.cacheFirst === true && cached.length > 0;
 
       if (skipRelay) {
         this.refreshFilterInBackground(filter);
@@ -172,22 +169,46 @@ class NostrClient {
 
     const missing = unique.filter((id) => !map.has(id));
     for (const ids of chunkIds(missing, 50)) {
-      const events = await this.fetchEvents([{ ids, kinds: [KIND.THREAD], limit: ids.length }]);
-      for (const event of events) map.set(event.id, event);
+      let batch = await this.fetchFromRelays([
+        { ids, kinds: [KIND.THREAD], limit: ids.length },
+      ]);
+      const found = new Set(batch.map((e) => e.id));
+      const stillMissing = ids.filter((id) => !found.has(id));
+      if (stillMissing.length > 0) {
+        batch = [
+          ...batch,
+          ...(await this.fetchFromRelays([{ ids: stillMissing, limit: stillMissing.length }])),
+        ];
+      }
+      for (const event of batch) {
+        if (event.kind === KIND.THREAD) map.set(event.id, event);
+      }
     }
 
+    const threads = [...map.values()];
+    if (threads.length > 0) eventCache.putMany(threads);
     return map;
   }
 
+  /** Fetch a thread by id for direct navigation (skips mute filter). */
   async fetchThread(threadId: string): Promise<Event | null> {
+    await eventCache.whenReady();
+
     const cached = eventCache.peek(threadId);
-    if (cached?.kind === KIND.THREAD) {
-      this.refreshFilterInBackground({ ids: [threadId], kinds: [KIND.THREAD], limit: 1 });
-      const mutes = await this.getMuteList();
-      return filterMutedEvents([cached], mutes)[0] ?? null;
+    const cachedThread = cached?.kind === KIND.THREAD ? cached : undefined;
+
+    let batch = await this.fetchFromRelays([
+      { ids: [threadId], kinds: [KIND.THREAD], limit: 1 },
+    ]);
+    if (batch.length === 0) {
+      batch = await this.fetchFromRelays([{ ids: [threadId], limit: 1 }]);
     }
-    const events = await this.fetchEvents([{ ids: [threadId], kinds: [KIND.THREAD], limit: 1 }]);
-    return events[0] ?? null;
+
+    const event = batch[0] ?? cachedThread ?? null;
+    if (!event || event.kind !== KIND.THREAD) return null;
+
+    eventCache.put(event);
+    return event;
   }
 
   async fetchBoardThreads(
@@ -237,33 +258,18 @@ class NostrClient {
       }
     }
 
-    const forceRelay = opts?.forceRelay ?? false;
-    const skipRelay = !forceRelay && opts?.since != null && byId.size > 0;
-
-    if (skipRelay) {
-      for (const chunk of chunkIds(ids, COMMENT_CHUNK)) {
-        const filter: Filter = {
+    for (const chunk of chunkIds(ids, COMMENT_CHUNK)) {
+      const batch = await this.fetchFromRelays([
+        {
           kinds: [KIND.COMMENT],
           '#E': chunk,
           limit: 500,
-          since: opts!.since,
-        };
-        this.refreshFilterInBackground(filter);
-      }
-    } else {
-      for (const chunk of chunkIds(ids, COMMENT_CHUNK)) {
-        const batch = await this.fetchFromRelays([
-          {
-            kinds: [KIND.COMMENT],
-            '#E': chunk,
-            limit: 500,
-            ...(opts?.since != null ? { since: opts.since } : {}),
-          },
-        ]);
-        for (const e of batch) byId.set(e.id, e);
-      }
-      eventCache.putMany([...byId.values()]);
+          ...(opts?.since != null ? { since: opts.since } : {}),
+        },
+      ]);
+      for (const e of batch) byId.set(e.id, e);
     }
+    eventCache.putMany([...byId.values()]);
 
     const merged = [...byId.values()].sort((a, b) => a.created_at - b.created_at);
     return this.applyMuteFilter(merged);
@@ -284,34 +290,19 @@ class NostrClient {
       byId.set(event.id, event);
     }
 
-    const forceRelay = opts?.forceRelay ?? false;
     const limit = opts?.limit ?? 300;
-    const skipRelay = !forceRelay && opts?.since != null && byId.size > 0;
-
-    if (skipRelay) {
-      for (const chunk of chunkIds(ids, COMMENT_CHUNK)) {
-        const filter: Filter = {
+    for (const chunk of chunkIds(ids, COMMENT_CHUNK)) {
+      const batch = await this.fetchFromRelays([
+        {
           kinds: [KIND.COMMENT],
           '#e': chunk,
           limit,
-          since: opts!.since,
-        };
-        this.refreshFilterInBackground(filter);
-      }
-    } else {
-      for (const chunk of chunkIds(ids, COMMENT_CHUNK)) {
-        const batch = await this.fetchFromRelays([
-          {
-            kinds: [KIND.COMMENT],
-            '#e': chunk,
-            limit,
-            ...(opts?.since != null ? { since: opts.since } : {}),
-          },
-        ]);
-        for (const e of batch) byId.set(e.id, e);
-      }
-      eventCache.putMany([...byId.values()]);
+          ...(opts?.since != null ? { since: opts.since } : {}),
+        },
+      ]);
+      for (const e of batch) byId.set(e.id, e);
     }
+    eventCache.putMany([...byId.values()]);
 
     return this.applyMuteFilter([...byId.values()]);
   }
@@ -333,45 +324,20 @@ class NostrClient {
       if (opts?.since == null || r.created_at >= opts.since) byId.set(r.id, r);
     }
 
-    const forceRelay = opts?.forceRelay ?? false;
-    const skipRelay = !forceRelay && opts?.since != null && byId.size > 0;
-
-    if (skipRelay) {
-      for (const chunk of chunkIds(ids, REACTION_CHUNK)) {
-        const filter: Filter = {
-          kinds: [KIND.REACTION],
-          '#e': chunk,
-          limit: 300,
-          since: opts!.since,
-        };
-        this.refreshFilterInBackground(filter);
-      }
-    } else if (forceRelay || byId.size === 0 || opts?.since == null) {
-      for (const chunk of chunkIds(ids, REACTION_CHUNK)) {
-        const batch = await this.fetchFromRelays([
-          {
-            kinds: [KIND.REACTION],
-            '#e': chunk,
-            limit: 300,
-            ...(opts?.since != null ? { since: opts.since } : {}),
-          },
-        ]);
-        for (const r of batch) {
-          if (reactionTargetId(r, idSet)) byId.set(r.id, r);
-        }
-      }
-      eventCache.putMany([...byId.values()]);
-    } else {
-      for (const chunk of chunkIds(ids, REACTION_CHUNK)) {
-        const filter: Filter = {
+    for (const chunk of chunkIds(ids, REACTION_CHUNK)) {
+      const batch = await this.fetchFromRelays([
+        {
           kinds: [KIND.REACTION],
           '#e': chunk,
           limit: 300,
           ...(opts?.since != null ? { since: opts.since } : {}),
-        };
-        this.refreshFilterInBackground(filter);
+        },
+      ]);
+      for (const r of batch) {
+        if (reactionTargetId(r, idSet)) byId.set(r.id, r);
       }
     }
+    eventCache.putMany([...byId.values()]);
 
     return this.applyMuteFilter([...byId.values()]);
   }

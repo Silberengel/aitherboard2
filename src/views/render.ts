@@ -33,7 +33,18 @@ const PINNED_BOARDS = ['General', 'Nostr'];
 const FORUM_AGE_KEY = 'aitherboard2_forum_age';
 
 function orderBoardTags(discovered: string[]): string[] {
-  const rest = [...new Set(discovered)]
+  const canonical = new Map<string, string>();
+  for (const tag of discovered) {
+    const key = tag.toLowerCase();
+    const pinned = PINNED_BOARDS.find((p) => p.toLowerCase() === key);
+    if (pinned) {
+      canonical.set(key, pinned);
+      continue;
+    }
+    if (!canonical.has(key)) canonical.set(key, tag);
+  }
+
+  const rest = [...canonical.values()]
     .filter((tag) => !PINNED_BOARDS.includes(tag))
     .sort((a, b) => a.localeCompare(b, undefined, { sensitivity: 'base' }));
   return [...PINNED_BOARDS, ...rest];
@@ -93,6 +104,23 @@ function sortCommentsForDisplay(
   });
 }
 
+function boardChipHtml(tag: string, pinned: boolean): string {
+  const href = `#/board/${encodeURIComponent(tag)}`;
+  const name = escapeHtml(tag);
+  const desc = boardDescription(tag);
+  const title = desc === '—' ? tag : desc;
+  return `<a class="board-chip${pinned ? ' board-chip-pinned' : ''}" href="${href}" title="${escapeHtml(title)}"><span class="board-chip-slash">/</span><span class="board-chip-name">${name}</span></a>`;
+}
+
+function boardCountLabel(filtered: number, total: number, query: string, age: QueryAge): string {
+  const period = QUERY_AGE_OPTIONS.find((o) => o.value === age)?.label ?? '30 days';
+  const count =
+    query.trim() && filtered !== total
+      ? `${filtered} of ${total} boards`
+      : `${total} board${total === 1 ? '' : 's'}`;
+  return `${count} · last ${period.toLowerCase()}`;
+}
+
 let homeRenderGen = 0;
 let boardRenderGen = 0;
 
@@ -105,7 +133,7 @@ export async function renderHome(root: HTMLElement): Promise<void> {
       <div class="site-header-top">
         <div class="site-header-brand">
           <h1><a href="#/">aitherboard</a></h1>
-          <p class="tagline">decentralized imageboard · nostr kind 11</p>
+          <p class="tagline">decentralized form · nostr kind 11/1111</p>
         </div>
         <div class="board-search">
           <label class="sr-only" for="board-search-input">Filter boards</label>
@@ -113,7 +141,7 @@ export async function renderHome(root: HTMLElement): Promise<void> {
             type="search"
             id="board-search-input"
             class="board-search-input"
-            placeholder="Filter boards… AND OR ! *"
+            placeholder="Filter boards…"
             autocomplete="off"
             spellcheck="false"
           />
@@ -121,9 +149,16 @@ export async function renderHome(root: HTMLElement): Promise<void> {
       </div>
     </header>
     <main>
-      <section class="panel">
-        <h2>Boards</h2>
-        ${queryAgeSelectHtml(age, 'forum-age')}
+      <section class="panel home-boards-panel">
+        <div class="home-boards-header">
+          <div class="home-boards-heading">
+            <h2>Boards</h2>
+            <p class="home-boards-meta muted" id="board-count"></p>
+          </div>
+          <div class="home-boards-controls">
+            ${queryAgeSelectHtml(age, 'forum-age', 'Show', true)}
+          </div>
+        </div>
         <div id="board-list"><p class="muted">Loading boards…</p></div>
       </section>
     </main>
@@ -131,38 +166,34 @@ export async function renderHome(root: HTMLElement): Promise<void> {
 
   const panel = root.querySelector('.panel')!;
   const listHost = panel.querySelector('#board-list')!;
+  const countEl = panel.querySelector('#board-count')!;
   const searchInput = root.querySelector<HTMLInputElement>('#board-search-input')!;
   const ageSelect = panel.querySelector<HTMLSelectElement>('#forum-age')!;
 
   let boardEntries: BoardEntry[] = [];
   let searchQuery = '';
 
-  function renderBoardTable(): void {
+  function renderBoardList(): void {
     const filtered = filterBoards(boardEntries, searchQuery);
-    listHost.innerHTML =
-      filtered.length === 0
-        ? '<p class="muted">No boards match that filter.</p>'
-        : `
-        <table class="board-list">
-          <thead><tr><th>Board</th><th>Description</th></tr></thead>
-          <tbody>
-            ${filtered
-              .map(
-                (entry) => `
-            <tr>
-              <td><a href="#/board/${encodeURIComponent(entry.tag)}">/${escapeHtml(entry.tag)}/</a></td>
-              <td class="muted">${escapeHtml(entry.description)}</td>
-            </tr>
-          `,
-              )
-              .join('')}
-          </tbody>
-        </table>
-      `;
+    countEl.textContent = boardCountLabel(filtered.length, boardEntries.length, searchQuery, age);
+
+    if (filtered.length === 0) {
+      listHost.innerHTML = '<p class="muted home-boards-empty">No boards match that filter.</p>';
+      return;
+    }
+
+    const pinned = filtered.filter((e) => PINNED_BOARDS.includes(e.tag));
+    const rest = filtered.filter((e) => !PINNED_BOARDS.includes(e.tag));
+
+    listHost.innerHTML = `
+      ${pinned.length ? `<div class="board-grid board-grid-pinned">${pinned.map((e) => boardChipHtml(e.tag, true)).join('')}</div>` : ''}
+      ${rest.length ? `<div class="board-grid">${rest.map((e) => boardChipHtml(e.tag, false)).join('')}</div>` : ''}
+    `;
   }
 
   async function loadBoards(nextAge: QueryAge): Promise<void> {
     age = nextAge;
+    countEl.textContent = 'Loading…';
     listHost.innerHTML = '<p class="muted">Loading boards…</p>';
 
     try {
@@ -175,7 +206,7 @@ export async function renderHome(root: HTMLElement): Promise<void> {
         tag,
         description: boardDescription(tag),
       }));
-      renderBoardTable();
+      renderBoardList();
     } catch (err) {
       if (gen !== homeRenderGen) return;
       listHost.innerHTML = `<p class="error">Failed to load: ${escapeHtml(String(err))}</p>`;
@@ -184,8 +215,10 @@ export async function renderHome(root: HTMLElement): Promise<void> {
 
   searchInput.addEventListener('input', () => {
     searchQuery = searchInput.value;
-    renderBoardTable();
+    renderBoardList();
   });
+
+  searchInput.title = 'Filter with AND, OR, !, or * — e.g. dev !test';
 
   ageSelect.addEventListener('change', () => {
     const next = ageSelect.value as QueryAge;

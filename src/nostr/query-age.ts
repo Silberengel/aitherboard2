@@ -36,15 +36,10 @@ export function queryAgeSelectHtml(
   label = 'Show',
   embedded = false,
 ): string {
-  const inner = `
-      <label for="${id}">${label}</label>
-      <select id="${id}" class="query-age-select">
-        ${QUERY_AGE_OPTIONS.map(
-          (opt) =>
-            `<option value="${opt.value}"${opt.value === selected ? ' selected' : ''}>${opt.label}</option>`,
-        ).join('')}
-      </select>
-  `;
+  const inner = `<label for="${id}">${label}</label><select id="${id}" class="query-age-select">${QUERY_AGE_OPTIONS.map(
+    (opt) =>
+      `<option value="${opt.value}"${opt.value === selected ? ' selected' : ''}>${opt.label}</option>`,
+  ).join('')}</select>`;
   if (embedded) return inner;
   return `<div class="toolbar query-age-toolbar">${inner}</div>`;
 }
