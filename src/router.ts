@@ -1,3 +1,5 @@
+import { normalizeBoardTag } from './types';
+
 export type Route =
   | { page: 'home' }
   | { page: 'board'; tag: string }
@@ -9,7 +11,9 @@ export function parseRoute(): Route {
   const parts = hash.split('/').filter(Boolean);
 
   if (parts.length === 0) return { page: 'home' };
-  if (parts[0] === 'board' && parts[1]) return { page: 'board', tag: decodeURIComponent(parts[1]) };
+  if (parts[0] === 'board' && parts[1]) {
+    return { page: 'board', tag: normalizeBoardTag(decodeURIComponent(parts[1])) };
+  }
   if (parts[0] === 'thread' && parts[1]) {
     let id = decodeURIComponent(parts[1]);
     let postId: string | undefined;
@@ -39,7 +43,7 @@ export function threadUrl(threadId: string, postId?: string): string {
 
 export function navigate(route: Route): void {
   let hash = '#/';
-  if (route.page === 'board') hash = `#/board/${encodeURIComponent(route.tag)}`;
+  if (route.page === 'board') hash = `#/board/${encodeURIComponent(normalizeBoardTag(route.tag))}`;
   if (route.page === 'thread') hash = threadUrl(route.id, route.postId);
   if (route.page === 'notifications') hash = '#/notifications';
   if (location.hash !== hash) location.hash = hash;

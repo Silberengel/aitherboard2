@@ -27,7 +27,7 @@ body {
   min-height: 100dvh;
   margin: 0 auto;
   padding: 8px;
-  padding-bottom: 0;
+  padding-bottom: 2.5rem;
 }
 
 #app {
@@ -360,6 +360,18 @@ a:hover {
   flex-wrap: wrap;
   align-items: center;
   gap: 6px;
+}
+
+.board-toolbar button[data-sort] {
+  background: #f5f7fc;
+  border-color: #d6daf0;
+  color: #444;
+}
+
+.board-toolbar button[data-sort].active {
+  background: #e8ecf8;
+  border-color: #b7c5d9;
+  font-weight: bold;
 }
 
 .toolbar-sep {
@@ -1014,11 +1026,13 @@ article.post.is-unread {
   gap: 0.35rem 0.75rem;
   align-items: baseline;
   justify-content: center;
-  flex: 0 0 auto;
-  position: sticky;
+  position: fixed;
   bottom: 0;
-  z-index: 5;
-  margin: 8px -8px 0;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 10;
+  box-sizing: border-box;
+  width: min(960px, calc(100vw - 16px));
   padding: 8px;
   font-size: 0.85rem;
   color: #707070;
@@ -1028,6 +1042,7 @@ article.post.is-unread {
 
 .app-version {
   font-variant-numeric: tabular-nums;
+  color: #505050;
 }
 
 .site-footer-extra:not(:empty)::before {

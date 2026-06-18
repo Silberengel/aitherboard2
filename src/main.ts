@@ -1,4 +1,5 @@
 import { eventCache } from './cache/event-cache';
+import { purgeTombstonedFromCache } from './cache/tombstone-cache';
 import { initReadStateForPubkey } from './cache/read-state';
 import { ensureMuteList } from './nostr/mute-list';
 import { ensureUserRelayPrefs, getReadRelays } from './nostr/relays';
@@ -66,6 +67,7 @@ async function boot(): Promise<void> {
   }
   await ensureMuteList();
   await eventCache.whenReady();
+  purgeTombstonedFromCache();
   updateSiteFooter();
   await updateSiteBannerIdentity();
   onRouteChange(() => {

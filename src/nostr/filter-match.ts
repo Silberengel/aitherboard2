@@ -1,6 +1,6 @@
 import type { Event, Filter } from 'nostr-tools';
 import { eventCache } from '../cache/event-cache';
-import { KIND } from '../types';
+import { KIND, normalizeBoardTag } from '../types';
 
 function tagValues(event: Event, name: string): string[] {
   return event.tags.filter((t) => t[0] === name && t[1]).map((t) => t[1]!);
@@ -22,6 +22,23 @@ export function eventMatchesFilter(event: Event, filter: Filter): boolean {
   if (filter['#p']?.length && !referencesAnyTag(event, 'p', filter['#p'])) return false;
   if (filter['#t']?.length && !referencesAnyTag(event, 't', filter['#t'])) return false;
   return true;
+}
+
+export function eventHasBoardTag(event: Event, board: string): boolean {
+  const lower = normalizeBoardTag(board);
+  return event.tags.some((t) => t[0] === 't' && t[1] && normalizeBoardTag(t[1]) === lower);
+}
+
+/** Relay `t` tag strings matching a board (includes legacy mixed-case tags). */
+export function boardTagVariants(board: string): string[] {
+  const lower = normalizeBoardTag(board);
+  const tags = new Set<string>([lower]);
+  for (const e of eventCache.getByKind(KIND.THREAD)) {
+    for (const t of e.tags) {
+      if (t[0] === 't' && t[1] && normalizeBoardTag(t[1]) === lower) tags.add(t[1]);
+    }
+  }
+  return [...tags];
 }
 
 export function queryCacheForFilter(filter: Filter): Event[] {

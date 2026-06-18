@@ -1,7 +1,7 @@
 import type { Event } from 'nostr-tools';
 import { filterBoards, type BoardEntry } from '../board-search';
 import { eventCache } from '../cache/event-cache';
-import { bindUnreadDismissals, isUnread, markAllRead } from '../cache/read-state';
+import { bindUnreadDismissals, isUnread, markAllRead, syncMarkAllReadButton } from '../cache/read-state';
 import { renderPostBodies } from '../content/render';
 import { buildEmojiLookup } from '../nostr/emoji';
 import { getCommentParentId } from '../nostr/comments';
@@ -18,7 +18,7 @@ import {
 import { getActivePubkey } from '../nostr/session-identity';
 import { indexReactionsByTarget, voteScore } from '../nostr/votes';
 import { navigate } from '../router';
-import { escapeHtml, formatTime, KIND, shortId, threadTitle, truncate, type ReplySortMode } from '../types';
+import { boardTag, escapeHtml, formatTime, KIND, normalizeBoardTag, shortId, threadTitle, truncate, type ReplySortMode } from '../types';
 import {
   bindNewThreadForm,
   bindReplyForm,
@@ -29,24 +29,17 @@ import {
 import { bindThreadInteractions } from './thread-ui';
 import { bindVoteButtons, boardScoreHtml, tallyForPost, voteButtonsHtml } from './vote-ui';
 
-const PINNED_BOARDS = ['General', 'Nostr'];
+const PINNED_BOARDS = ['general', 'nostr'];
 const FORUM_AGE_KEY = 'aitherboard2_forum_age';
 
 function orderBoardTags(discovered: string[]): string[] {
-  const canonical = new Map<string, string>();
-  for (const tag of discovered) {
-    const key = tag.toLowerCase();
-    const pinned = PINNED_BOARDS.find((p) => p.toLowerCase() === key);
-    if (pinned) {
-      canonical.set(key, pinned);
-      continue;
-    }
-    if (!canonical.has(key)) canonical.set(key, tag);
+  const seen = new Set<string>();
+  for (const raw of discovered) {
+    seen.add(normalizeBoardTag(raw));
   }
-
-  const rest = [...canonical.values()]
+  const rest = [...seen]
     .filter((tag) => !PINNED_BOARDS.includes(tag))
-    .sort((a, b) => a.localeCompare(b, undefined, { sensitivity: 'base' }));
+    .sort((a, b) => a.localeCompare(b));
   return [...PINNED_BOARDS, ...rest];
 }
 
@@ -105,20 +98,19 @@ function sortCommentsForDisplay(
 }
 
 function boardChipHtml(tag: string, pinned: boolean): string {
-  const href = `#/board/${encodeURIComponent(tag)}`;
-  const name = escapeHtml(tag);
-  const desc = boardDescription(tag);
+  const norm = normalizeBoardTag(tag);
+  const href = `#/board/${encodeURIComponent(norm)}`;
+  const name = escapeHtml(norm);
+  const desc = boardDescription(norm);
   const title = desc === '—' ? tag : desc;
   return `<a class="board-chip${pinned ? ' board-chip-pinned' : ''}" href="${href}" title="${escapeHtml(title)}"><span class="board-chip-slash">/</span><span class="board-chip-name">${name}</span></a>`;
 }
 
-function boardCountLabel(filtered: number, total: number, query: string, age: QueryAge): string {
-  const period = QUERY_AGE_OPTIONS.find((o) => o.value === age)?.label ?? '30 days';
-  const count =
-    query.trim() && filtered !== total
-      ? `${filtered} of ${total} boards`
-      : `${total} board${total === 1 ? '' : 's'}`;
-  return `${count} · last ${period.toLowerCase()}`;
+function boardCountLabel(filtered: number, total: number, query: string): string {
+  if (query.trim() && filtered !== total) {
+    return `${filtered} of ${total} boards`;
+  }
+  return `${total} board${total === 1 ? '' : 's'}`;
 }
 
 let homeRenderGen = 0;
@@ -133,7 +125,7 @@ export async function renderHome(root: HTMLElement): Promise<void> {
       <div class="site-header-top">
         <div class="site-header-brand">
           <h1><a href="#/">aitherboard</a></h1>
-          <p class="tagline">decentralized form · nostr kind 11/1111</p>
+          <p class="tagline">decentralized forum · nostr kind 11/1111</p>
         </div>
         <div class="board-search">
           <label class="sr-only" for="board-search-input">Filter boards</label>
@@ -175,7 +167,7 @@ export async function renderHome(root: HTMLElement): Promise<void> {
 
   function renderBoardList(): void {
     const filtered = filterBoards(boardEntries, searchQuery);
-    countEl.textContent = boardCountLabel(filtered.length, boardEntries.length, searchQuery, age);
+    countEl.textContent = boardCountLabel(filtered.length, boardEntries.length, searchQuery);
 
     if (filtered.length === 0) {
       listHost.innerHTML = '<p class="muted home-boards-empty">No boards match that filter.</p>';
@@ -232,14 +224,15 @@ export async function renderHome(root: HTMLElement): Promise<void> {
 
 function boardDescription(tag: string): string {
   const descriptions: Record<string, string> = {
-    General: 'General discussion',
-    Nostr: 'Nostr protocol discussion',
+    general: 'General discussion',
+    nostr: 'Nostr protocol discussion',
   };
-  return descriptions[tag] ?? '—';
+  return descriptions[normalizeBoardTag(tag)] ?? '—';
 }
 
 function boardLink(tag: string): string {
-  return `<a href="#/board/${encodeURIComponent(tag)}">${escapeHtml(tag)}</a>`;
+  const norm = normalizeBoardTag(tag);
+  return `<a href="#/board/${encodeURIComponent(norm)}">${escapeHtml(norm)}</a>`;
 }
 
 function navTrail(parts: string[]): string {
@@ -325,6 +318,7 @@ function renderCommentsFlatHtml(
 }
 
 export async function renderBoard(root: HTMLElement, tag: string): Promise<void> {
+  tag = normalizeBoardTag(tag);
   const gen = ++boardRenderGen;
   let age = loadQueryAge(FORUM_AGE_KEY);
 
@@ -341,7 +335,7 @@ export async function renderBoard(root: HTMLElement, tag: string): Promise<void>
           <button type="button" data-sort="bump" class="active">Bump order</button>
           <button type="button" data-sort="new">Newest</button>
           <button type="button" data-sort="top">Top</button>
-          <button type="button" id="mark-all-read-btn">Mark all read</button>
+          <button type="button" id="mark-all-read-btn" hidden>Mark all read</button>
           <button type="button" id="new-thread-btn" class="btn">New thread</button>
         </div>
         <div id="board-list"><p class="muted">Loading threads…</p></div>
@@ -476,7 +470,8 @@ export async function renderBoard(root: HTMLElement, tag: string): Promise<void>
       );
     }
 
-    bindUnreadDismissals(listEl, 'tr.is-unread');
+    bindUnreadDismissals(listEl, 'tr.is-unread', markAllReadBtn);
+    syncMarkAllReadButton(markAllReadBtn, listEl, 'tr.is-unread');
     window.scrollTo(0, scrollY);
   }
 
@@ -572,7 +567,7 @@ export async function renderThread(root: HTMLElement, id: string, scrollToPostId
       return;
     }
 
-    const board = thread.tags.find((t) => t[0] === 't' && t[1])?.[1] ?? 'General';
+    const board = boardTag(thread);
     const comments = await nostr.fetchComments(id);
     const postIds = [thread.id, ...comments.map((c) => c.id)];
     const postIdSet = new Set(postIds);
@@ -633,7 +628,7 @@ export async function renderThread(root: HTMLElement, id: string, scrollToPostId
           <span>Sort:</span>
           <button type="button" data-reply-sort="old" class="active">Old</button>
           <button type="button" data-reply-sort="top">Top</button>
-          <button type="button" id="mark-all-read-btn">Mark all read</button>
+          <button type="button" id="mark-all-read-btn" hidden>Mark all read</button>
         </div>
         ${replyFormHtml()}
         <div id="reply-list"></div>
@@ -664,7 +659,8 @@ export async function renderThread(root: HTMLElement, id: string, scrollToPostId
       );
       bindVoteButtons(main, voteTargets, reactionsByTarget, postIdSet);
       bindThreadInteractions(main);
-      bindUnreadDismissals(replyListEl, 'article.is-unread');
+      bindUnreadDismissals(replyListEl, 'article.is-unread', markAllReadBtn);
+      syncMarkAllReadButton(markAllReadBtn, replyListEl, 'article.is-unread');
     }
 
     markAllReadBtn.addEventListener('click', (e) => {

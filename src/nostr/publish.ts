@@ -3,8 +3,9 @@ import { mentionTags, extractMentionPubkeys } from './mentions';
 import { signEvent } from './nip98';
 import { fetchRecipientInbox, getWriteRelays } from './relays';
 import { eventCache } from '../cache/event-cache';
+import { tombstoneEvents } from '../cache/tombstone-cache';
 import type { VoteContent } from './votes';
-import { CLIENT_TAG, KIND } from '../types';
+import { CLIENT_TAG, KIND, normalizeBoardTag } from '../types';
 
 async function publishEvent(event: Event, extraInboxes: string[] = []): Promise<void> {
   const relays = await getWriteRelays(extraInboxes);
@@ -41,7 +42,7 @@ export async function publishThread(opts: {
     created_at: Math.floor(Date.now() / 1000),
     tags: [
       ['title', opts.title],
-      ['t', opts.board],
+      ['t', normalizeBoardTag(opts.board)],
       ...(await contentMentionTags(opts.content)),
       ...clientTags(opts.includeClientTag ?? false),
     ],
@@ -122,6 +123,6 @@ export async function publishEventDeletion(deletedEventId: string): Promise<Even
 
   const signed = await signEvent(template);
   await publishEvent(signed);
-  eventCache.delete(deletedEventId);
+  tombstoneEvents([deletedEventId]);
   return signed;
 }

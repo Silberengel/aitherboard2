@@ -1,0 +1,48 @@
+const STORAGE_KEY = 'aitherboard2_tombstones';
+
+let cached: Set<string> | null = null;
+
+function loadTombstones(): Set<string> {
+  if (cached) return cached;
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as unknown;
+      if (Array.isArray(parsed)) {
+        cached = new Set(parsed.filter((id): id is string => typeof id === 'string' && id.length > 0));
+        return cached;
+      }
+    }
+  } catch {
+    // ignore
+  }
+  cached = new Set();
+  return cached;
+}
+
+function persistTombstones(): void {
+  try {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify([...loadTombstones()]));
+  } catch {
+    // storage unavailable
+  }
+}
+
+export function isTombstoned(id: string): boolean {
+  return loadTombstones().has(id);
+}
+
+export function addTombstones(ids: Iterable<string>): void {
+  const set = loadTombstones();
+  let changed = false;
+  for (const id of ids) {
+    if (!id || set.has(id)) continue;
+    set.add(id);
+    changed = true;
+  }
+  if (changed) persistTombstones();
+}
+
+export function allTombstoneIds(): string[] {
+  return [...loadTombstones()];
+}

@@ -101,7 +101,20 @@ export function markAllRead(): void {
   notifyReadStateChange();
 }
 
-export function bindUnreadDismissals(root: ParentNode, selector: string): void {
+export function syncMarkAllReadButton(
+  btn: HTMLButtonElement | null | undefined,
+  root: ParentNode,
+  unreadSelector: string,
+): void {
+  if (!btn) return;
+  btn.hidden = root.querySelector(unreadSelector) === null;
+}
+
+export function bindUnreadDismissals(
+  root: ParentNode,
+  selector: string,
+  markAllReadBtn?: HTMLButtonElement | null,
+): void {
   root.querySelectorAll<HTMLElement>(selector).forEach((el) => {
     if (el.dataset.unreadBound) return;
     el.dataset.unreadBound = '1';
@@ -116,6 +129,7 @@ export function bindUnreadDismissals(root: ParentNode, selector: string): void {
         const at = Number(row.dataset.activityAt);
         if (Number.isFinite(at) && !isUnread(at)) row.classList.remove('is-unread');
       });
+      syncMarkAllReadButton(markAllReadBtn, root, selector);
     });
   });
 }

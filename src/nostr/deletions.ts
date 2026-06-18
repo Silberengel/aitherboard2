@@ -1,6 +1,7 @@
-import type { Event, Filter } from 'nostr-tools';
+import type { Event } from 'nostr-tools';
 import { SimplePool } from 'nostr-tools';
 import { eventCache } from '../cache/event-cache';
+import { tombstoneEvents } from '../cache/tombstone-cache';
 import { getReadRelays } from './relays';
 import { relayQueryQueue } from './relay-queue';
 import { getActivePubkey, resolveSigningIdentity, usesExtensionIdentity } from './session-identity';
@@ -16,6 +17,7 @@ function boardKindFromTag(value: string): number | null {
   return null;
 }
 
+/** Parse a kind-5 deletion and tombstone targeted ids (deletion event is not stored). */
 function applyDeletionEvent(deletion: Event): number {
   const author = deletion.pubkey;
   const eventIds = new Set<string>();
@@ -29,50 +31,42 @@ function applyDeletionEvent(deletion: Event): number {
     }
   }
 
-  let removed = 0;
+  const toTombstone = new Set<string>();
 
   if (eventIds.size === 0 && bulkKinds.size > 0) {
     for (const kind of bulkKinds) {
-      removed += eventCache.deleteByAuthorKind(author, kind);
+      for (const id of eventCache.idsByAuthorKind(author, kind)) toTombstone.add(id);
     }
-    return removed;
-  }
-
-  for (const id of eventIds) {
-    const target = eventCache.peek(id);
-    if (target) {
-      if (!BOARD_KINDS.has(target.kind)) continue;
-      if (target.pubkey !== author) continue;
-      if (eventCache.delete(id)) removed++;
-      continue;
-    }
-
-    if (bulkKinds.size > 0) {
-      if (eventCache.delete(id)) removed++;
+  } else {
+    for (const id of eventIds) {
+      const target = eventCache.peek(id);
+      if (target) {
+        if (!BOARD_KINDS.has(target.kind)) continue;
+        if (target.pubkey !== author) continue;
+        toTombstone.add(id);
+        continue;
+      }
+      if (bulkKinds.size > 0) toTombstone.add(id);
     }
   }
 
-  return removed;
+  return tombstoneEvents(toTombstone);
 }
 
 async function fetchDeletionEvents(relays: string[], pubkey: string): Promise<Event[]> {
   const pool = new SimplePool();
   try {
-    const filters: Filter[] = [
+    const filters = [
       { kinds: [KIND.EVENT_DELETION], authors: [pubkey], limit: 500 },
       { kinds: [KIND.EVENT_DELETION], '#k': [String(KIND.THREAD)], limit: 500 },
       { kinds: [KIND.EVENT_DELETION], '#k': [String(KIND.COMMENT)], limit: 500 },
     ];
 
-    const batches: Event[][] = [];
-    for (const filter of filters) {
-      batches.push(
-        await relayQueryQueue.run(() => pool.querySync(relays, filter, { maxWait: 5000 })),
-      );
-    }
-
     const byId = new Map<string, Event>();
-    for (const batch of batches) {
+    for (const filter of filters) {
+      const batch = await relayQueryQueue.run(() =>
+        pool.querySync(relays, filter, { maxWait: 5000 }),
+      );
       for (const event of batch) {
         if (event.kind !== KIND.EVENT_DELETION) continue;
         byId.set(event.id, event);
@@ -84,7 +78,7 @@ async function fetchDeletionEvents(relays: string[], pubkey: string): Promise<Ev
   }
 }
 
-/** On extension login, fetch kind 5 deletions for board events and purge them from cache. */
+/** On extension login, fetch kind-5 deletions, tombstone targets, discard deletion events. */
 export async function syncBoardDeletionsOnLogin(): Promise<number> {
   await resolveSigningIdentity();
   if (!usesExtensionIdentity()) {

@@ -81,8 +81,13 @@ export function threadTitle(event: Event): string {
   return preview || '(no title)';
 }
 
+export function normalizeBoardTag(tag: string): string {
+  return tag.trim().toLowerCase();
+}
+
 export function boardTag(event: Event): string {
-  return tagValues(event, 't')[0] ?? 'General';
+  const raw = tagValues(event, 't')[0];
+  return raw ? normalizeBoardTag(raw) : 'general';
 }
 
 export function truncate(text: string, max = 120): string {

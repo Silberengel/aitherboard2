@@ -103,8 +103,9 @@ function renderNostrUri(uri: string): string {
 }
 
 function renderHashtag(tag: string): string {
-  const href = jumbleHashtagUrl(tag);
-  return `<a class="hashtag-link" href="${escapeHtml(href)}" target="_blank" rel="noopener noreferrer">#${escapeHtml(tag)}</a>`;
+  const norm = tag.toLowerCase();
+  const href = jumbleHashtagUrl(norm);
+  return `<a class="hashtag-link" href="${escapeHtml(href)}" target="_blank" rel="noopener noreferrer">#${escapeHtml(norm)}</a>`;
 }
 
 function renderWikilink(target: string, display: string): string {

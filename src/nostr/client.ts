@@ -7,11 +7,11 @@ import {
 import { displayNameFromProfile } from './profiles';
 import { anonDisplayName, isAnonSessionPubkey, onIdentityChange } from './session-identity';
 import { ensureMuteList, filterMutedEvents, type MuteList } from './mute-list';
-import { queryCacheForFilter, queryCachedCommentsForTargets } from './filter-match';
+import { boardTagVariants, eventHasBoardTag, queryCacheForFilter, queryCachedCommentsForTargets } from './filter-match';
 import { relayQueryQueue } from './relay-queue';
 import { getReadRelays } from './relays';
 import { eventCache } from '../cache/event-cache';
-import { KIND, loadSettings, type ThreadStats } from '../types';
+import { KIND, loadSettings, normalizeBoardTag, type ThreadStats } from '../types';
 import { normalizeVoteContent, reactionTargetId } from './votes';
 
 const RELAY_QUERY_MS = 5000;
@@ -45,9 +45,11 @@ class NostrClient {
 
   /** Cached board threads for instant first paint. */
   getCachedBoardThreads(board: string, limit = 100): Event[] {
+    const tag = normalizeBoardTag(board);
     return eventCache
       .getByKind(KIND.THREAD)
-      .filter((e) => e.tags.some((t) => t[0] === 't' && t[1] === board))
+      .filter((e) => eventHasBoardTag(e, tag))
+      .sort((a, b) => b.created_at - a.created_at)
       .slice(0, limit);
   }
 
@@ -218,22 +220,29 @@ class NostrClient {
   ): Promise<Event[]> {
     await eventCache.whenReady();
 
-    const filter: Filter = {
-      kinds: [KIND.THREAD],
-      '#t': [board],
-      limit,
-      ...(opts?.since != null ? { since: opts.since } : {}),
-    };
-    const cached = queryCacheForFilter(filter);
-    const fresh = await this.fetchFromRelays([filter]);
-    eventCache.putMany(fresh);
-
+    const boardNorm = normalizeBoardTag(board);
+    const tags = boardTagVariants(boardNorm);
     const byId = new Map<string, Event>();
-    for (const e of [...cached, ...fresh]) byId.set(e.id, e);
-    const merged = [...byId.values()].sort((a, b) => b.created_at - a.created_at);
-    const inWindow =
-      opts?.since != null ? merged.filter((e) => e.created_at >= opts.since!) : merged;
-    return this.applyMuteFilter(inWindow.slice(0, limit));
+
+    for (const tag of tags) {
+      const filter: Filter = {
+        kinds: [KIND.THREAD],
+        '#t': [tag],
+        limit,
+        ...(opts?.since != null ? { since: opts.since } : {}),
+      };
+      for (const e of queryCacheForFilter(filter)) byId.set(e.id, e);
+      const fresh = await this.fetchFromRelays([filter]);
+      for (const e of fresh) byId.set(e.id, e);
+    }
+
+    eventCache.putMany([...byId.values()]);
+
+    let merged = [...byId.values()]
+      .filter((e) => eventHasBoardTag(e, boardNorm))
+      .sort((a, b) => b.created_at - a.created_at);
+    if (opts?.since != null) merged = merged.filter((e) => e.created_at >= opts.since!);
+    return this.applyMuteFilter(merged.slice(0, limit));
   }
 
   async fetchComments(threadId: string): Promise<Event[]> {
@@ -392,7 +401,7 @@ class NostrClient {
     for (const e of filterMutedEvents([...byId.values()], mutes)) {
       for (const t of e.tags) {
         if (t[0] !== 't' || !t[1]) continue;
-        counts.set(t[1], (counts.get(t[1]) ?? 0) + 1);
+        counts.set(normalizeBoardTag(t[1]), (counts.get(normalizeBoardTag(t[1])) ?? 0) + 1);
       }
     }
 

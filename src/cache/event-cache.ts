@@ -1,5 +1,6 @@
 import { openDB, type IDBPDatabase } from 'idb';
 import type { Event } from 'nostr-tools';
+import { isTombstoned } from './tombstones';
 import { CACHE_MAX_AGE_MS, CACHE_MAX_EVENTS, KIND, type CachedEventRecord } from '../types';
 import { reactionTargetId } from '../nostr/votes';
 
@@ -56,8 +57,19 @@ export class EventCache {
     const tx = this.db.transaction(STORE, 'readonly');
     const all = await tx.store.getAll();
 
+    const toEvict = all
+      .filter(
+        (r) =>
+          now - r.cachedAt > CACHE_MAX_AGE_MS ||
+          r.event.kind === KIND.EVENT_DELETION ||
+          isTombstoned(r.id),
+      )
+      .map((r) => r.id);
+
     for (const record of all) {
       if (now - record.cachedAt > CACHE_MAX_AGE_MS) continue;
+      if (record.event.kind === KIND.EVENT_DELETION) continue;
+      if (isTombstoned(record.id)) continue;
       this.records.set(record.id, record);
       this.order.push(record.id);
       this.indexAdd(record.id, record.event.kind);
@@ -69,7 +81,7 @@ export class EventCache {
       return ra.lastAccessed - rb.lastAccessed;
     });
 
-    await this.persistEvictions(all.filter((r) => now - r.cachedAt > CACHE_MAX_AGE_MS).map((r) => r.id));
+    await this.persistEvictions(toEvict);
     this.enforceLimit();
   }
 
@@ -78,6 +90,7 @@ export class EventCache {
   }
 
   get(id: string): Event | undefined {
+    if (isTombstoned(id)) return undefined;
     const record = this.records.get(id);
     if (!record) return undefined;
 
@@ -97,10 +110,20 @@ export class EventCache {
 
     const out: Event[] = [];
     for (const id of ids) {
+      if (isTombstoned(id)) continue;
       const event = this.records.get(id)?.event;
       if (event) out.push(event);
     }
     return out.sort((a, b) => b.created_at - a.created_at);
+  }
+
+  idsByAuthorKind(pubkey: string, kind: number): string[] {
+    const out: string[] = [];
+    for (const [id, record] of this.records.entries()) {
+      if (isTombstoned(id)) continue;
+      if (record.event.pubkey === pubkey && record.event.kind === kind) out.push(id);
+    }
+    return out;
   }
 
   getCommentsForThread(threadId: string): Event[] {
@@ -109,6 +132,7 @@ export class EventCache {
     if (!ids) return out;
 
     for (const id of ids) {
+      if (isTombstoned(id)) continue;
       const e = this.records.get(id)?.event;
       if (!e) continue;
       const root = e.tags.find((t) => t[0] === 'E' && t[1]);
@@ -123,6 +147,7 @@ export class EventCache {
 
     const out: Event[] = [];
     for (const id of ids) {
+      if (isTombstoned(id)) continue;
       const e = this.records.get(id)?.event;
       if (e && reactionTargetId(e, targetIds)) out.push(e);
     }
@@ -130,6 +155,8 @@ export class EventCache {
   }
 
   put(event: Event): void {
+    if (event.kind === KIND.EVENT_DELETION || isTombstoned(event.id)) return;
+
     const now = Date.now();
     const existing = this.records.get(event.id);
     if (existing && existing.event.kind !== event.kind) {
@@ -156,6 +183,7 @@ export class EventCache {
   }
 
   peek(id: string): Event | undefined {
+    if (isTombstoned(id)) return undefined;
     return this.records.get(id)?.event;
   }
 
