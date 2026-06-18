@@ -10,7 +10,7 @@ import { nip05FromProfile } from '../nostr/profiles';
 import { getActivePubkey } from '../nostr/session-identity';
 import { indexReactionsByTarget, voteScore } from '../nostr/votes';
 import { navigate } from '../router';
-import { escapeHtml, formatTime, shortId, threadTitle, truncate, type ReplySortMode, KIND } from '../types';
+import { escapeHtml, formatTime, shortId, threadTitle, truncate, type ReplySortMode } from '../types';
 import {
   bindNewThreadForm,
   bindReplyForm,
@@ -39,9 +39,7 @@ function boardThreadScores(
 function cachedBoardVoteScores(threads: Event[]): Map<string, number> {
   const ids = threads.slice(0, 50).map((t) => t.id);
   const postIdSet = new Set(ids);
-  const reactions = eventCache
-    .getByKind(KIND.REACTION)
-    .filter((r) => indexReactionsByTarget([r], postIdSet).size > 0);
+  const reactions = eventCache.getReactionsForTargets(postIdSet);
   return boardThreadScores(threads, indexReactionsByTarget(reactions, postIdSet), postIdSet);
 }
 
@@ -379,12 +377,18 @@ export async function renderBoard(root: HTMLElement, tag: string): Promise<void>
     renderList();
   });
 
+  threads = await eventCache.whenReady().then(() => nostr.getCachedBoardThreads(tag));
+  if (threads.length > 0) {
+    applyCachedBumpStats();
+    applyCachedVoteScores();
+    renderList();
+  }
+
   threads = await nostr.fetchBoardThreads(tag);
   applyCachedBumpStats();
   applyCachedVoteScores();
   renderList();
   if (sort === 'bump') void refreshBumpStats();
-  void refreshVoteScores();
 }
 
 export async function renderThread(root: HTMLElement, id: string): Promise<void> {
@@ -408,14 +412,15 @@ export async function renderThread(root: HTMLElement, id: string): Promise<void>
     const comments = await nostr.fetchComments(id);
     const postIds = [thread.id, ...comments.map((c) => c.id)];
     const postIdSet = new Set(postIds);
-    const reactions = await nostr.fetchReactionsForEvents(postIds);
-    const reactionsByTarget = indexReactionsByTarget(reactions, postIdSet);
     const viewerPubkey = getActivePubkey();
-
     const pubkeys = [thread.pubkey, ...comments.map((c) => c.pubkey)];
-    const profiles = await nostr.fetchProfiles(pubkeys);
 
-    const emoji = await buildEmojiLookup([thread, ...comments]);
+    const [reactions, profiles, emoji] = await Promise.all([
+      nostr.fetchReactionsForEvents(postIds),
+      nostr.fetchProfiles(pubkeys),
+      buildEmojiLookup([thread, ...comments]),
+    ]);
+    const reactionsByTarget = indexReactionsByTarget(reactions, postIdSet);
     const bodies = await renderPostBodies([thread, ...comments], emoji);
 
     const replyTargets: ReplyTarget[] = [

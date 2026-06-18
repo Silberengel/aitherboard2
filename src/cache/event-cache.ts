@@ -1,6 +1,7 @@
 import { openDB, type IDBPDatabase } from 'idb';
 import type { Event } from 'nostr-tools';
 import { CACHE_MAX_AGE_MS, CACHE_MAX_EVENTS, KIND, type CachedEventRecord } from '../types';
+import { reactionTargetId } from '../nostr/votes';
 
 const DB_NAME = 'aitherboard2';
 const DB_VERSION = 1;
@@ -19,10 +20,24 @@ export class EventCache {
   private db: IDBPDatabase<EventDB> | null = null;
   private order: string[] = [];
   private records = new Map<string, CachedEventRecord>();
+  private kindIndex = new Map<number, Set<string>>();
   private ready: Promise<void>;
 
   constructor() {
     this.ready = this.init();
+  }
+
+  private indexAdd(id: string, kind: number): void {
+    let set = this.kindIndex.get(kind);
+    if (!set) {
+      set = new Set();
+      this.kindIndex.set(kind, set);
+    }
+    set.add(id);
+  }
+
+  private indexRemove(id: string, kind: number): void {
+    this.kindIndex.get(kind)?.delete(id);
   }
 
   private async init(): Promise<void> {
@@ -45,6 +60,7 @@ export class EventCache {
       if (now - record.cachedAt > CACHE_MAX_AGE_MS) continue;
       this.records.set(record.id, record);
       this.order.push(record.id);
+      this.indexAdd(record.id, record.event.kind);
     }
 
     this.order.sort((a, b) => {
@@ -76,32 +92,56 @@ export class EventCache {
   }
 
   getByKind(kind: number): Event[] {
+    const ids = this.kindIndex.get(kind);
+    if (!ids || ids.size === 0) return [];
+
     const out: Event[] = [];
-    for (const record of this.records.values()) {
-      if (record.event.kind === kind) out.push(record.event);
+    for (const id of ids) {
+      const event = this.records.get(id)?.event;
+      if (event) out.push(event);
     }
     return out.sort((a, b) => b.created_at - a.created_at);
   }
 
   getCommentsForThread(threadId: string): Event[] {
     const out: Event[] = [];
-    for (const record of this.records.values()) {
-      const e = record.event;
-      if (e.kind !== KIND.COMMENT) continue;
+    const ids = this.kindIndex.get(KIND.COMMENT);
+    if (!ids) return out;
+
+    for (const id of ids) {
+      const e = this.records.get(id)?.event;
+      if (!e) continue;
       const root = e.tags.find((t) => t[0] === 'E' && t[1]);
       if (root?.[1] === threadId) out.push(e);
     }
     return out.sort((a, b) => a.created_at - b.created_at);
   }
 
+  getReactionsForTargets(targetIds: Set<string>): Event[] {
+    const ids = this.kindIndex.get(KIND.REACTION);
+    if (!ids) return [];
+
+    const out: Event[] = [];
+    for (const id of ids) {
+      const e = this.records.get(id)?.event;
+      if (e && reactionTargetId(e, targetIds)) out.push(e);
+    }
+    return out;
+  }
+
   put(event: Event): void {
     const now = Date.now();
     const existing = this.records.get(event.id);
+    if (existing && existing.event.kind !== event.kind) {
+      this.indexRemove(event.id, existing.event.kind);
+    }
+
     const record: CachedEventRecord = existing
       ? { ...existing, event, lastAccessed: now }
       : { id: event.id, event, cachedAt: now, lastAccessed: now };
 
     this.records.set(event.id, record);
+    this.indexAdd(event.id, event.kind);
     this.touch(event.id);
     void this.db?.put(STORE, record);
     this.enforceLimit();
@@ -120,8 +160,10 @@ export class EventCache {
   }
 
   delete(id: string): boolean {
-    if (!this.records.has(id)) return false;
+    const record = this.records.get(id);
+    if (!record) return false;
     this.records.delete(id);
+    this.indexRemove(id, record.event.kind);
     const idx = this.order.indexOf(id);
     if (idx >= 0) this.order.splice(idx, 1);
     void this.db?.delete(STORE, id);
@@ -152,6 +194,8 @@ export class EventCache {
     while (this.order.length > CACHE_MAX_EVENTS) {
       const evictId = this.order.shift();
       if (!evictId) break;
+      const record = this.records.get(evictId);
+      if (record) this.indexRemove(evictId, record.event.kind);
       this.records.delete(evictId);
       void this.db?.delete(STORE, evictId);
     }

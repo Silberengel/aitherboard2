@@ -5,33 +5,70 @@ import {
   nip19,
 } from 'nostr-tools';
 import { displayNameFromProfile } from './profiles';
-import { anonDisplayName, isAnonSessionPubkey } from './session-identity';
+import { anonDisplayName, isAnonSessionPubkey, onIdentityChange } from './session-identity';
 import { getReadRelays } from './relays';
-import { ensureMuteList, filterMutedEvents } from './mute-list';
+import { ensureMuteList, filterMutedEvents, type MuteList } from './mute-list.ts';
 import { eventCache } from '../cache/event-cache';
 import { KIND, loadSettings, type ThreadStats } from '../types';
 import { reactionTargetId } from './votes';
 
-const RELAY_QUERY_MS = 6000;
+const RELAY_QUERY_MS = 5000;
+const COMMENT_CHUNK = 15;
+const REACTION_CHUNK = 15;
+
+function chunkIds(ids: string[], size: number): string[][] {
+  const chunks: string[][] = [];
+  for (let i = 0; i < ids.length; i += size) {
+    chunks.push(ids.slice(i, i + size));
+  }
+  return chunks;
+}
 
 class NostrClient {
   private pool = new SimplePool();
+  private inflightQueries = new Map<string, Promise<Event[]>>();
+  private muteListCache: MuteList | null = null;
+  private muteInFlight: Promise<MuteList> | null = null;
 
   get relays(): string[] {
     return loadSettings().relays;
+  }
+
+  /** Cached board threads for instant first paint. */
+  getCachedBoardThreads(board: string, limit = 100): Event[] {
+    return eventCache
+      .getByKind(KIND.THREAD)
+      .filter((e) => e.tags.some((t) => t[0] === 't' && t[1] === board))
+      .slice(0, limit);
+  }
+
+  private async getMuteList(): Promise<MuteList> {
+    if (this.muteListCache) return this.muteListCache;
+    if (!this.muteInFlight) {
+      this.muteInFlight = ensureMuteList().then((list: MuteList) => {
+        this.muteListCache = list;
+        this.muteInFlight = null;
+        return list;
+      });
+    }
+    return this.muteInFlight;
+  }
+
+  invalidateMuteListCache(): void {
+    this.muteListCache = null;
+    this.muteInFlight = null;
   }
 
   async fetchEvents(filters: Filter[], useCache = true): Promise<Event[]> {
     await eventCache.whenReady();
 
     if (useCache) {
-      // Return cached hits immediately for id-scoped filters; still fetch fresh from relays.
       const idFilter = filters.find((f) => f.ids?.length);
       if (idFilter?.ids) {
         const cached = eventCache.getMany(idFilter.ids);
         if (cached.length === idFilter.ids.length) {
           void this.fetchFromRelays(filters).then((fresh) => eventCache.putMany(fresh));
-          const mutes = await ensureMuteList();
+          const mutes = await this.getMuteList();
           return filterMutedEvents(cached, mutes);
         }
       }
@@ -39,45 +76,61 @@ class NostrClient {
 
     const events = await this.fetchFromRelays(filters);
     eventCache.putMany(events);
-    const mutes = await ensureMuteList();
+    const mutes = await this.getMuteList();
     return filterMutedEvents(events, mutes);
   }
 
   private async queryRelays(filters: Filter[]): Promise<Event[]> {
-    const relays = await getReadRelays();
-    const batches = await Promise.all(
-      filters.map((filter) =>
-        this.pool.querySync(relays, filter, { maxWait: RELAY_QUERY_MS }),
-      ),
-    );
-    const byId = new Map<string, Event>();
-    for (const batch of batches) {
-      for (const event of batch) byId.set(event.id, event);
+    const key = JSON.stringify(filters);
+    const inflight = this.inflightQueries.get(key);
+    if (inflight) return inflight;
+
+    const work = (async () => {
+      const relays = await getReadRelays();
+      const batches = await Promise.all(
+        filters.map((filter) =>
+          this.pool.querySync(relays, filter, { maxWait: RELAY_QUERY_MS }),
+        ),
+      );
+      const byId = new Map<string, Event>();
+      for (const batch of batches) {
+        for (const event of batch) byId.set(event.id, event);
+      }
+      return [...byId.values()];
+    })();
+
+    this.inflightQueries.set(key, work);
+    try {
+      return await work;
+    } finally {
+      this.inflightQueries.delete(key);
     }
-    return [...byId.values()];
   }
 
   private async fetchFromRelays(filters: Filter[]): Promise<Event[]> {
     return this.queryRelays(filters);
   }
 
-  async fetchThread(threadId: string): Promise<Event | null> {
-    const events = await this.fetchEvents([{ ids: [threadId], kinds: [KIND.THREAD] }]);
-    return events[0] ?? null;
+  private async applyMuteFilter(events: Event[]): Promise<Event[]> {
+    const mutes = await this.getMuteList();
+    return filterMutedEvents(events, mutes);
   }
 
-  private async applyMuteFilter(events: Event[]): Promise<Event[]> {
-    const mutes = await ensureMuteList();
-    return filterMutedEvents(events, mutes);
+  async fetchThread(threadId: string): Promise<Event | null> {
+    const cached = eventCache.peek(threadId);
+    if (cached?.kind === KIND.THREAD) {
+      void this.fetchEvents([{ ids: [threadId], kinds: [KIND.THREAD] }]);
+      const mutes = await this.getMuteList();
+      return filterMutedEvents([cached], mutes)[0] ?? null;
+    }
+    const events = await this.fetchEvents([{ ids: [threadId], kinds: [KIND.THREAD] }]);
+    return events[0] ?? null;
   }
 
   async fetchBoardThreads(board: string, limit = 100): Promise<Event[]> {
     await eventCache.whenReady();
 
-    const cached = eventCache
-      .getByKind(KIND.THREAD)
-      .filter((e) => e.tags.some((t) => t[0] === 't' && t[1] === board))
-      .slice(0, limit);
+    const cached = this.getCachedBoardThreads(board, limit);
 
     const fresh = await this.fetchFromRelays([
       { kinds: [KIND.THREAD], '#t': [board], limit },
@@ -87,7 +140,7 @@ class NostrClient {
     const byId = new Map<string, Event>();
     for (const e of [...cached, ...fresh]) byId.set(e.id, e);
     const merged = [...byId.values()].sort((a, b) => b.created_at - a.created_at);
-    return this.applyMuteFilter(merged);
+    return this.applyMuteFilter(merged.slice(0, limit));
   }
 
   async fetchComments(threadId: string): Promise<Event[]> {
@@ -95,38 +148,39 @@ class NostrClient {
   }
 
   /** Batch-fetch comments for many threads (few relay REQs instead of one per thread). */
-  async fetchCommentsForThreads(threadIds: string[]): Promise<Event[]> {
+  async fetchCommentsForThreads(threadIds: string[], opts?: { relay?: boolean }): Promise<Event[]> {
     await eventCache.whenReady();
 
     const ids = [...new Set(threadIds)].slice(0, 50);
     if (ids.length === 0) return [];
 
-    const cached: Event[] = [];
-    for (const id of ids) {
-      cached.push(...eventCache.getCommentsForThread(id));
-    }
-
-    const fresh: Event[] = [];
-    const chunkSize = 10;
-    for (let i = 0; i < ids.length; i += chunkSize) {
-      const chunk = ids.slice(i, i + chunkSize);
-      const batch = await this.fetchFromRelays([
-        { kinds: [KIND.COMMENT], '#E': chunk, limit: 500 },
-      ]);
-      fresh.push(...batch);
-    }
-    eventCache.putMany(fresh);
-
     const byId = new Map<string, Event>();
-    for (const e of [...cached, ...fresh]) byId.set(e.id, e);
-   
+    for (const id of ids) {
+      for (const c of eventCache.getCommentsForThread(id)) {
+        byId.set(c.id, c);
+      }
+    }
 
- const merged = [...byId.values()].sort((a, b) => a.created_at - b.created_at);
+    const fetchRelay = opts?.relay !== false;
+    if (fetchRelay) {
+      const chunks = chunkIds(ids, COMMENT_CHUNK);
+      const batches = await Promise.all(
+        chunks.map((chunk) =>
+          this.fetchFromRelays([{ kinds: [KIND.COMMENT], '#E': chunk, limit: 500 }]),
+        ),
+      );
+      for (const batch of batches) {
+        for (const e of batch) byId.set(e.id, e);
+      }
+      eventCache.putMany([...byId.values()]);
+    }
+
+    const merged = [...byId.values()].sort((a, b) => a.created_at - b.created_at);
     return this.applyMuteFilter(merged);
   }
 
   /** Batch-fetch kind 7 vote reactions for thread posts and replies. */
-  async fetchReactionsForEvents(eventIds: string[]): Promise<Event[]> {
+  async fetchReactionsForEvents(eventIds: string[], opts?: { relay?: boolean }): Promise<Event[]> {
     await eventCache.whenReady();
 
     const ids = [...new Set(eventIds)].slice(0, 100);
@@ -135,41 +189,57 @@ class NostrClient {
     const idSet = new Set(ids);
     const byId = new Map<string, Event>();
 
-    for (const r of eventCache.getByKind(KIND.REACTION)) {
-      if (reactionTargetId(r, idSet)) byId.set(r.id, r);
+    for (const r of eventCache.getReactionsForTargets(idSet)) {
+      byId.set(r.id, r);
     }
 
-    const chunkSize = 5;
-    for (let i = 0; i < ids.length; i += chunkSize) {
-      const chunk = ids.slice(i, i + chunkSize);
-      await Promise.all(
-        chunk.map(async (targetId) => {
-          const batch = await this.fetchFromRelays([
-            { kinds: [KIND.REACTION], '#e': [targetId], limit: 200 },
-            { kinds: [KIND.REACTION], '#E': [targetId], limit: 200 },
-          ]);
-          for (const r of batch) {
-            if (reactionTargetId(r, idSet) === targetId) byId.set(r.id, r);
-          }
-        }),
+    const fetchRelay = opts?.relay !== false;
+    if (fetchRelay) {
+      const chunks = chunkIds(ids, REACTION_CHUNK);
+      const batches = await Promise.all(
+        chunks.map((chunk) =>
+          this.fetchFromRelays([{ kinds: [KIND.REACTION], '#e': chunk, limit: 300 }]),
+        ),
       );
+      for (const batch of batches) {
+        for (const r of batch) {
+          if (reactionTargetId(r, idSet)) byId.set(r.id, r);
+        }
+      }
+      eventCache.putMany([...byId.values()]);
     }
 
-    const merged = [...byId.values()];
-    eventCache.putMany(merged);
-    return this.applyMuteFilter(merged);
+    return this.applyMuteFilter([...byId.values()]);
   }
 
   async fetchProfiles(pubkeys: string[]): Promise<Map<string, Event>> {
     const unique = [...new Set(pubkeys)];
     if (unique.length === 0) return new Map();
 
-    const events = await this.fetchEvents([
-      { kinds: [KIND.METADATA], authors: unique, limit: unique.length },
-    ]);
+    const needed = new Set(unique);
+    const fromCache = new Map<string, Event>();
+    for (const e of eventCache.getByKind(KIND.METADATA)) {
+      if (!needed.has(e.pubkey)) continue;
+      const prev = fromCache.get(e.pubkey);
+      if (!prev || e.created_at > prev.created_at) fromCache.set(e.pubkey, e);
+    }
+
+    const missing = unique.filter((pk) => !fromCache.has(pk));
+    if (missing.length > 0) {
+      const events = await this.fetchEvents([
+        { kinds: [KIND.METADATA], authors: missing, limit: missing.length },
+      ]);
+      for (const e of events) {
+        const prev = fromCache.get(e.pubkey);
+        if (!prev || e.created_at > prev.created_at) fromCache.set(e.pubkey, e);
+      }
+    }
 
     const map = new Map<string, Event>();
-    for (const e of events) map.set(e.pubkey, e);
+    for (const pk of unique) {
+      const profile = fromCache.get(pk);
+      if (profile) map.set(pk, profile);
+    }
     return map;
   }
 
@@ -181,7 +251,7 @@ class NostrClient {
     eventCache.putMany(fresh);
 
     const counts = new Map<string, number>();
-    const mutes = await ensureMuteList();
+    const mutes = await this.getMuteList();
     for (const e of filterMutedEvents([...cached, ...fresh], mutes)) {
       for (const t of e.tags) {
         if (t[0] !== 't' || !t[1]) continue;
@@ -232,3 +302,7 @@ class NostrClient {
 }
 
 export const nostr = new NostrClient();
+
+onIdentityChange(() => {
+  nostr.invalidateMuteListCache();
+});

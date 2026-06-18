@@ -21,6 +21,12 @@ interface UserRelayPrefs {
 }
 
 let cachedPrefs: UserRelayPrefs | null = null;
+let cachedReadRelays: { key: string; urls: string[] } | null = null;
+
+export function clearUserRelayPrefs(): void {
+  cachedPrefs = null;
+  cachedReadRelays = null;
+}
 
 export function normalizeRelayUrl(url: string): string {
   let u = url.trim();
@@ -119,10 +125,6 @@ export async function fetchBlockedRelays(pubkey: string, relays = bootstrapRelay
   return parseBlockedRelaysEvent(event);
 }
 
-export function clearUserRelayPrefs(): void {
-  cachedPrefs = null;
-}
-
 export async function ensureUserRelayPrefs(): Promise<UserRelayPrefs | null> {
   await resolveSigningIdentity();
   if (!usesExtensionIdentity()) return null;
@@ -146,14 +148,21 @@ export async function ensureUserRelayPrefs(): Promise<UserRelayPrefs | null> {
 }
 
 export async function getReadRelays(): Promise<string[]> {
-  const base = bootstrapRelays();
   const prefs = await ensureUserRelayPrefs();
+  const cacheKey = prefs
+    ? `${prefs.pubkey}:${prefs.inbox.join(',')}:${[...prefs.blocked].sort().join(',')}`
+    : `anon:${bootstrapRelays().join(',')}`;
 
+  if (cachedReadRelays?.key === cacheKey) return cachedReadRelays.urls;
+
+  const base = bootstrapRelays();
   let relays = base;
   if (prefs?.inbox.length) relays = [...relays, ...prefs.inbox];
 
   relays = dedupeRelays(relays);
   if (prefs) relays = filterBlockedRelays(relays, prefs.blocked);
+
+  cachedReadRelays = { key: cacheKey, urls: relays };
   return relays;
 }
 
