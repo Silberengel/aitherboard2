@@ -1,10 +1,4 @@
-function escapeAttr(text: string): string {
-  return text
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
-}
+import { escapeHtml } from '../types';
 
 let overlay: HTMLElement | null = null;
 let bodyEl: HTMLElement | null = null;
@@ -70,7 +64,7 @@ export function openMediaPlayer(url: string, kind: string): void {
 
   stopPlayback();
 
-  const src = escapeAttr(safe);
+  const src = escapeHtml(safe);
   if (kind === 'video') {
     bodyEl.innerHTML = `<video class="media-player-video" src="${src}" controls autoplay playsinline></video>`;
   } else if (kind === 'audio') {

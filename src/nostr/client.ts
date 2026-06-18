@@ -355,13 +355,7 @@ class NostrClient {
     const unique = [...new Set(pubkeys)];
     if (unique.length === 0) return new Map();
 
-    const needed = new Set(unique);
-    const fromCache = new Map<string, Event>();
-    for (const e of eventCache.getByKind(KIND.METADATA)) {
-      if (!needed.has(e.pubkey)) continue;
-      const prev = fromCache.get(e.pubkey);
-      if (!prev || e.created_at > prev.created_at) fromCache.set(e.pubkey, e);
-    }
+    const fromCache = eventCache.getLatestByAuthors(KIND.METADATA, unique);
 
     const missing = unique.filter((pk) => !fromCache.has(pk));
     if (missing.length > 0) {

@@ -20,8 +20,11 @@ interface EventDB {
 export class EventCache {
   private db: IDBPDatabase<EventDB> | null = null;
   private order: string[] = [];
+  private orderIndex = new Map<string, number>();
   private records = new Map<string, CachedEventRecord>();
   private kindIndex = new Map<number, Set<string>>();
+  /** Latest event id per author for each kind (e.g. kind-0 profiles). */
+  private latestByAuthorKind = new Map<number, Map<string, string>>();
   private ready: Promise<void>;
 
   constructor() {
@@ -37,8 +40,40 @@ export class EventCache {
     set.add(id);
   }
 
-  private indexRemove(id: string, kind: number): void {
+  private indexRemove(id: string, kind: number, pubkey: string): void {
     this.kindIndex.get(kind)?.delete(id);
+    this.removeAuthorIndex(id, kind, pubkey);
+  }
+
+  private updateAuthorIndex(event: Event): void {
+    let byPubkey = this.latestByAuthorKind.get(event.kind);
+    if (!byPubkey) {
+      byPubkey = new Map();
+      this.latestByAuthorKind.set(event.kind, byPubkey);
+    }
+    const prevId = byPubkey.get(event.pubkey);
+    if (prevId && prevId !== event.id) {
+      const prev = this.records.get(prevId);
+      if (prev && prev.event.created_at > event.created_at) return;
+    }
+    byPubkey.set(event.pubkey, event.id);
+  }
+
+  private removeAuthorIndex(id: string, kind: number, pubkey: string): void {
+    const byPubkey = this.latestByAuthorKind.get(kind);
+    if (byPubkey?.get(pubkey) !== id) return;
+    byPubkey.delete(pubkey);
+    let latestId: string | undefined;
+    let latestAt = 0;
+    for (const eid of this.kindIndex.get(kind) ?? []) {
+      const rec = this.records.get(eid);
+      if (!rec || rec.event.pubkey !== pubkey) continue;
+      if (rec.event.created_at >= latestAt) {
+        latestAt = rec.event.created_at;
+        latestId = eid;
+      }
+    }
+    if (latestId) byPubkey.set(pubkey, latestId);
   }
 
   private async init(): Promise<void> {
@@ -72,7 +107,9 @@ export class EventCache {
       if (isTombstoned(record.id)) continue;
       this.records.set(record.id, record);
       this.order.push(record.id);
+      this.orderIndex.set(record.id, this.order.length - 1);
       this.indexAdd(record.id, record.event.kind);
+      this.updateAuthorIndex(record.event);
     }
 
     this.order.sort((a, b) => {
@@ -80,6 +117,10 @@ export class EventCache {
       const rb = this.records.get(b)!;
       return ra.lastAccessed - rb.lastAccessed;
     });
+    this.orderIndex.clear();
+    for (let i = 0; i < this.order.length; i++) {
+      this.orderIndex.set(this.order[i]!, i);
+    }
 
     await this.persistEvictions(toEvict);
     this.enforceLimit();
@@ -87,6 +128,19 @@ export class EventCache {
 
   async whenReady(): Promise<void> {
     await this.ready;
+  }
+
+  getLatestByAuthors(kind: number, pubkeys: Iterable<string>): Map<string, Event> {
+    const byPubkey = this.latestByAuthorKind.get(kind);
+    const out = new Map<string, Event>();
+    if (!byPubkey) return out;
+    for (const pk of pubkeys) {
+      const id = byPubkey.get(pk);
+      if (!id || isTombstoned(id)) continue;
+      const event = this.records.get(id)?.event;
+      if (event) out.set(pk, event);
+    }
+    return out;
   }
 
   get(id: string): Event | undefined {
@@ -101,7 +155,7 @@ export class EventCache {
   }
 
   getMany(ids: string[]): Event[] {
-    return ids.map((id) => this.get(id)).filter((e): e is Event => e !== undefined);
+    return ids.map((id) => this.peek(id)).filter((e): e is Event => e !== undefined);
   }
 
   getByKind(kind: number): Event[] {
@@ -160,7 +214,7 @@ export class EventCache {
     const now = Date.now();
     const existing = this.records.get(event.id);
     if (existing && existing.event.kind !== event.kind) {
-      this.indexRemove(event.id, existing.event.kind);
+      this.indexRemove(event.id, existing.event.kind, existing.event.pubkey);
     }
 
     const record: CachedEventRecord = existing
@@ -169,6 +223,7 @@ export class EventCache {
 
     this.records.set(event.id, record);
     this.indexAdd(event.id, event.kind);
+    this.updateAuthorIndex(event);
     this.touch(event.id);
     void this.db?.put(STORE, record);
     this.enforceLimit();
@@ -191,9 +246,15 @@ export class EventCache {
     const record = this.records.get(id);
     if (!record) return false;
     this.records.delete(id);
-    this.indexRemove(id, record.event.kind);
-    const idx = this.order.indexOf(id);
-    if (idx >= 0) this.order.splice(idx, 1);
+    this.indexRemove(id, record.event.kind, record.event.pubkey);
+    const idx = this.orderIndex.get(id);
+    if (idx !== undefined) {
+      this.order.splice(idx, 1);
+      this.orderIndex.delete(id);
+      for (let i = idx; i < this.order.length; i++) {
+        this.orderIndex.set(this.order[i]!, i);
+      }
+    }
     void this.db?.delete(STORE, id);
     return true;
   }
@@ -213,17 +274,27 @@ export class EventCache {
   }
 
   private touch(id: string): void {
-    const idx = this.order.indexOf(id);
-    if (idx >= 0) this.order.splice(idx, 1);
+    const idx = this.orderIndex.get(id);
+    if (idx === undefined) return;
+    if (idx === this.order.length - 1) return;
+    this.order.splice(idx, 1);
+    for (let i = idx; i < this.order.length; i++) {
+      this.orderIndex.set(this.order[i]!, i);
+    }
     this.order.push(id);
+    this.orderIndex.set(id, this.order.length - 1);
   }
 
   private enforceLimit(): void {
     while (this.order.length > CACHE_MAX_EVENTS) {
       const evictId = this.order.shift();
       if (!evictId) break;
+      this.orderIndex.delete(evictId);
+      for (let i = 0; i < this.order.length; i++) {
+        this.orderIndex.set(this.order[i]!, i);
+      }
       const record = this.records.get(evictId);
-      if (record) this.indexRemove(evictId, record.event.kind);
+      if (record) this.indexRemove(evictId, record.event.kind, record.event.pubkey);
       this.records.delete(evictId);
       void this.db?.delete(STORE, evictId);
     }

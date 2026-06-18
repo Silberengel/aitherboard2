@@ -3,12 +3,6 @@ import { DEFAULT_RELAYS, KIND, loadSettings } from '../types';
 import { relayQueryQueue } from './relay-queue';
 import { getActivePubkey, resolveSigningIdentity, usesExtensionIdentity } from './session-identity';
 
-export interface RelayInfo {
-  url: string;
-  read: boolean;
-  write: boolean;
-}
-
 export interface RelayLists {
   inbox: string[];
   outbox: string[];

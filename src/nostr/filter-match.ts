@@ -1,10 +1,6 @@
 import type { Event, Filter } from 'nostr-tools';
 import { eventCache } from '../cache/event-cache';
-import { KIND, normalizeBoardTag } from '../types';
-
-function tagValues(event: Event, name: string): string[] {
-  return event.tags.filter((t) => t[0] === name && t[1]).map((t) => t[1]!);
-}
+import { KIND, normalizeBoardTag, tagValues } from '../types';
 
 function referencesAnyTag(event: Event, name: string, values: string[]): boolean {
   const onEvent = new Set(tagValues(event, name));

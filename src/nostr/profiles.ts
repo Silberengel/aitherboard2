@@ -9,14 +9,6 @@ export interface ProfileMeta {
   about?: string;
 }
 
-export interface ProfileMeta {
-  name?: string;
-  display_name?: string;
-  nip05?: string;
-  picture?: string;
-  about?: string;
-}
-
 function metaString(value: unknown): string | undefined {
   if (typeof value !== 'string') return undefined;
   const trimmed = value.trim();

@@ -4,7 +4,6 @@ import { KIND } from '../types';
 import { nostr } from './client';
 import {
   loadQueryAge,
-  QUERY_AGE_OPTIONS,
   saveQueryAge,
   sinceForAge,
   type QueryAge,
@@ -27,8 +26,6 @@ const USER_POST_LIMIT = 200;
 const INBOX_LIMIT = 300;
 
 export type NotificationAge = QueryAge;
-
-export const NOTIFICATION_AGE_OPTIONS = QUERY_AGE_OPTIONS;
 
 const NOTIFICATION_AGE_KEY = 'aitherboard2_notification_age';
 

@@ -1,12 +1,11 @@
 import type { Event } from 'nostr-tools';
-import { filterBoards, type BoardEntry } from '../board-search';
+import { filterBoards, type BoardEntry } from '../nostr/board-search';
 import { eventCache } from '../cache/event-cache';
 import { bindUnreadDismissals, isUnread, markAllRead, syncMarkAllReadButton } from '../cache/read-state';
 import { renderPostBodies } from '../content/render';
 import { buildEmojiLookup } from '../nostr/emoji';
 import { getCommentParentId } from '../nostr/comments';
 import { nostr } from '../nostr/client';
-import { jumbleUserUrl } from '../nostr/jumble-links';
 import {
   loadQueryAge,
   queryAgeSelectHtml,
@@ -18,7 +17,7 @@ import {
 import { getActivePubkey } from '../nostr/session-identity';
 import { indexReactionsByTarget, voteScore } from '../nostr/votes';
 import { navigate } from '../router';
-import { boardTag, escapeHtml, formatTime, KIND, normalizeBoardTag, shortId, threadTitle, truncate, type ReplySortMode } from '../types';
+import { boardTag, escapeHtml, KIND, normalizeBoardTag, shortId, threadTitle, truncate, type ReplySortMode, type SortMode } from '../types';
 import {
   bindNewThreadForm,
   bindReplyForm,
@@ -27,8 +26,9 @@ import {
   type ReplyTarget,
 } from './forms';
 import { bindThreadInteractions } from './thread-ui';
-import { bindCopyNeventButtons, copyNeventButtonHtml } from './event-copy';
+import { bindCopyNeventButtons } from './event-copy';
 import { bindVoteButtons, boardScoreHtml, tallyForPost, voteButtonsHtml } from './vote-ui';
+import { authorListHtml, renderPostHeader } from './post-ui';
 
 const PINNED_BOARDS = ['general', 'nostr'];
 const FORUM_AGE_KEY = 'aitherboard2_forum_age';
@@ -49,14 +49,7 @@ function threadsSince(threads: Event[], since: number): Event[] {
 }
 
 function profilesFromCache(pubkeys: string[]): Map<string, Event> {
-  const needed = new Set(pubkeys);
-  const fromCache = new Map<string, Event>();
-  for (const e of eventCache.getByKind(KIND.METADATA)) {
-    if (!needed.has(e.pubkey)) continue;
-    const prev = fromCache.get(e.pubkey);
-    if (!prev || e.created_at > prev.created_at) fromCache.set(e.pubkey, e);
-  }
-  return fromCache;
+  return eventCache.getLatestByAuthors(KIND.METADATA, pubkeys);
 }
 
 function boardThreadScores(
@@ -240,47 +233,6 @@ function navTrail(parts: string[]): string {
   return parts.join('<span class="nav-sep"> / </span>');
 }
 
-function authorBadgeHtml(profile: Event | undefined, pubkey: string): string {
-  const name = nostr.displayName(profile, pubkey);
-  const npub = nostr.npub(pubkey);
-  return `<a class="name" href="${escapeHtml(jumbleUserUrl(npub))}" target="_blank" rel="noopener noreferrer" title="${escapeHtml(npub)}">${escapeHtml(name)}</a>`;
-}
-
-function authorListHtml(profile: Event | undefined, pubkey: string): string {
-  const name = nostr.displayName(profile, pubkey);
-  const npub = nostr.npub(pubkey);
-  const short = truncate(name, 100);
-  return `<a class="name" href="${escapeHtml(jumbleUserUrl(npub))}" target="_blank" rel="noopener noreferrer" title="${escapeHtml(name)}">${escapeHtml(short)}</a>`;
-}
-
-function postIdButton(eventId: string): string {
-  return `<button type="button" class="post-id mono" data-reply-to="${escapeHtml(eventId)}" title="Reply to this event">${escapeHtml(shortId(eventId))}</button>`;
-}
-
-function parentRefHtml(parentId: string): string {
-  return `<a class="parent-ref" href="#post-${escapeHtml(parentId)}" data-post-ref="${escapeHtml(parentId)}">&gt;&gt;${escapeHtml(shortId(parentId))}</a>`;
-}
-
-function renderPostHeader(
-  event: Event,
-  profiles: Map<string, Event>,
-  parentId: string | null,
-  votesHtml: string,
-): string {
-  return `
-    <div class="post-head">
-      ${votesHtml}
-      <div class="post-meta">
-        ${authorBadgeHtml(profiles.get(event.pubkey), event.pubkey)}
-        <span class="mono">${formatTime(event.created_at)}</span>
-        ${postIdButton(event.id)}
-        ${copyNeventButtonHtml(event.id)}
-        ${parentId ? parentRefHtml(parentId) : ''}
-      </div>
-    </div>
-  `;
-}
-
 function renderCommentsFlatHtml(
   comments: Event[],
   threadId: string,
@@ -299,8 +251,8 @@ function renderCommentsFlatHtml(
           ${renderPostHeader(
             c,
             profiles,
-            getCommentParentId(c, threadId),
             voteButtonsHtml(c.id, tallyForPost(reactionsByTarget, c.id, postIdSet, viewerPubkey)),
+            { parentId: getCommentParentId(c, threadId) },
           )}
           <div class="post-body">${bodies.get(c.id) ?? ''}</div>
         </article>
@@ -345,7 +297,7 @@ export async function renderBoard(root: HTMLElement, tag: string): Promise<void>
   const newThreadBtn = panel.querySelector<HTMLButtonElement>('#new-thread-btn')!;
   const markAllReadBtn = panel.querySelector<HTMLButtonElement>('#mark-all-read-btn')!;
 
-  let sort: 'bump' | 'new' | 'top' = 'bump';
+  let sort: SortMode = 'bump';
   let showNewForm = false;
   let threads: Awaited<ReturnType<typeof nostr.fetchBoardThreads>> = [];
   let stats = new Map<string, { replyCount: number; lastBump: number }>();
@@ -605,7 +557,6 @@ export async function renderThread(root: HTMLElement, id: string, scrollToPostId
         ${renderPostHeader(
           thread,
           profiles,
-          null,
           voteButtonsHtml(
             thread.id,
             tallyForPost(reactionsByTarget, thread.id, postIdSet, viewerPubkey),

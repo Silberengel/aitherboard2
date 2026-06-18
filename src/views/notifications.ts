@@ -3,7 +3,6 @@ import { renderPostBodies } from '../content/render';
 import { buildEmojiLookup } from '../nostr/emoji';
 import { getCommentParentId } from '../nostr/comments';
 import { nostr } from '../nostr/client';
-import { jumbleUserUrl } from '../nostr/jumble-links';
 import {
   fetchNotifications,
   loadNotificationAge,
@@ -31,38 +30,7 @@ import { bindThreadInteractions } from './thread-ui';
 import { bindCopyNeventButtons, copyNeventButtonHtml } from './event-copy';
 import { bindMediaAttach, clearMediaAttach, isFormUploading, mediaAttachHtml } from './media-attach';
 import { bindMentionAutocomplete } from './mention-autocomplete';
-
-function authorBadgeHtml(profile: Event | undefined, pubkey: string): string {
-  const name = nostr.displayName(profile, pubkey);
-  const npub = nostr.npub(pubkey);
-  return `<a class="name" href="${escapeHtml(jumbleUserUrl(npub))}" target="_blank" rel="noopener noreferrer" title="${escapeHtml(npub)}">${escapeHtml(name)}</a>`;
-}
-
-function postIdButton(eventId: string): string {
-  return `<button type="button" class="post-id mono" data-reply-to="${escapeHtml(eventId)}" title="Reply to this event">${escapeHtml(shortId(eventId))}</button>`;
-}
-
-function renderPostHeader(
-  event: Event,
-  profiles: Map<string, Event>,
-  parentId: string | null,
-  votesHtml: string,
-  labelHtml?: string,
-): string {
-  return `
-    <div class="post-head">
-      ${votesHtml}
-      <div class="post-meta">
-        ${labelHtml ? `<span class="notification-kind muted">${labelHtml}</span>` : ''}
-        ${authorBadgeHtml(profiles.get(event.pubkey), event.pubkey)}
-        <span class="mono">${formatTime(event.created_at)}</span>
-        ${postIdButton(event.id)}
-        ${copyNeventButtonHtml(event.id)}
-        ${parentId ? `<a class="parent-ref" href="${escapeHtml(threadUrl(parentId))}">&gt;&gt;thread</a>` : ''}
-      </div>
-    </div>
-  `;
-}
+import { authorBadgeHtml, renderPostHeader } from './post-ui';
 
 function voteLabel(vote: Event): string {
   const v = normalizeVoteContent(vote.content);
@@ -126,9 +94,12 @@ function renderPostNotification(
       ${renderPostHeader(
         event,
         profiles,
-        getCommentParentId(event, item.threadId),
         voteButtonsHtml(event.id, tallyForPost(reactionsByTarget, event.id, postIdSet, viewerPubkey)),
-        labelHtml,
+        {
+          parentId: getCommentParentId(event, item.threadId),
+          parentRefMode: 'thread',
+          labelHtml,
+        },
       )}
       <div class="post-body">${bodies.get(event.id) ?? ''}</div>
     </article>
