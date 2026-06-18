@@ -22,6 +22,7 @@ import {
   bindNewThreadForm,
   bindReplyForm,
   newThreadFormHtml,
+  newTopicThreadFormHtml,
   replyFormHtml,
   type ReplyTarget,
 } from './forms';
@@ -146,6 +147,10 @@ export async function renderHome(root: HTMLElement): Promise<void> {
           </div>
         </div>
         <div id="board-list"><p class="muted">Loading boards…</p></div>
+        <footer class="home-boards-footer">
+          <button type="button" id="new-topic-btn" class="btn-subtle">new topic…</button>
+        </footer>
+        <div id="new-topic-host" hidden></div>
       </section>
     </main>
   `;
@@ -155,9 +160,39 @@ export async function renderHome(root: HTMLElement): Promise<void> {
   const countEl = panel.querySelector('#board-count')!;
   const searchInput = root.querySelector<HTMLInputElement>('#board-search-input')!;
   const ageSelect = panel.querySelector<HTMLSelectElement>('#forum-age')!;
+  const newTopicBtn = panel.querySelector<HTMLButtonElement>('#new-topic-btn')!;
+  const newTopicHost = panel.querySelector<HTMLDivElement>('#new-topic-host')!;
 
   let boardEntries: BoardEntry[] = [];
   let searchQuery = '';
+  let showNewTopicForm = false;
+
+  function updateNewTopicUi(): void {
+    if (showNewTopicForm) {
+      newTopicBtn.hidden = true;
+      newTopicHost.hidden = false;
+      newTopicHost.innerHTML = newTopicThreadFormHtml();
+      bindNewThreadForm(
+        newTopicHost,
+        '',
+        (threadId) => navigate({ page: 'thread', id: threadId }),
+        () => {
+          showNewTopicForm = false;
+          updateNewTopicUi();
+        },
+      );
+      newTopicHost.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    } else {
+      newTopicBtn.hidden = false;
+      newTopicHost.hidden = true;
+      newTopicHost.innerHTML = '';
+    }
+  }
+
+  newTopicBtn.addEventListener('click', () => {
+    showNewTopicForm = true;
+    updateNewTopicUi();
+  });
 
   function renderBoardList(): void {
     const filtered = filterBoards(boardEntries, searchQuery);

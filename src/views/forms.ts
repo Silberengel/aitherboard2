@@ -12,6 +12,7 @@ import {
   CLIENT_TAG,
   escapeHtml,
   loadClientTagPreference,
+  normalizeBoardTag,
   saveClientTagPreference,
 } from '../types';
 import { bindMediaAttach, clearMediaAttach, isFormUploading, mediaAttachHtml } from './media-attach';
@@ -63,6 +64,36 @@ function bindExtensionIdentityRefresh(form: HTMLFormElement): void {
   for (const el of form.querySelectorAll('input, textarea')) {
     el.addEventListener('focus', tryUnlock, { once: true });
   }
+}
+
+export function newTopicThreadFormHtml(): string {
+  const includeClient = loadClientTagPreference();
+  return `
+    <form class="compose-form" id="new-thread-form">
+      <h3>New topic</h3>
+      ${postingAsHtml()}
+      <div class="form-row">
+        <label for="thread-board">Board</label>
+        <input id="thread-board" name="board" type="text" maxlength="64" required autocomplete="off" placeholder="e.g. philosophy" />
+      </div>
+      <div class="form-row">
+        <label for="thread-title">Subject</label>
+        <input id="thread-title" name="title" type="text" maxlength="200" required autocomplete="off" />
+      </div>
+      <div class="form-row">
+        <label for="thread-content">Comment</label>
+        ${mediaAttachHtml()}
+        <textarea id="thread-content" name="content" rows="8" placeholder="Type @ to mention someone"></textarea>
+      </div>
+      ${clientTagToggleHtml(includeClient)}
+      <div class="form-actions">
+        <button type="submit" class="btn-primary">Post</button>
+        <button type="button" class="btn-clear" data-action="clear">Clear</button>
+        <button type="button" class="btn-cancel" data-action="cancel">Cancel</button>
+        <span class="form-status" aria-live="polite"></span>
+      </div>
+    </form>
+  `;
 }
 
 export function newThreadFormHtml(board: string): string {
@@ -222,8 +253,14 @@ export function bindNewThreadForm(
         return;
       }
 
+      const boardInput = form.querySelector<HTMLInputElement>('[name="board"]');
+      const resolvedBoard = normalizeBoardTag(boardInput?.value.trim() || board);
       const title = (form.querySelector('[name="title"]') as HTMLInputElement).value.trim();
       const content = (form.querySelector('[name="content"]') as HTMLTextAreaElement).value.trim();
+      if (!resolvedBoard) {
+        setFormStatus(form, 'Enter a board name', true);
+        return;
+      }
       if (!title) return;
 
       const includeClientTag = readIncludeClientTag(form);
@@ -232,7 +269,7 @@ export function bindNewThreadForm(
       setFormStatus(form, 'Signing & publishing…');
 
       try {
-        const event = await publishThread({ board, title, content, includeClientTag });
+        const event = await publishThread({ board: resolvedBoard, title, content, includeClientTag });
         setFormStatus(form, 'Posted!');
         onSuccess(event.id);
       } catch (err) {
@@ -242,7 +279,8 @@ export function bindNewThreadForm(
     })();
   });
 
-  form.querySelector<HTMLInputElement>('[name="title"]')?.focus();
+  (form.querySelector<HTMLInputElement>('[name="board"]') ??
+    form.querySelector<HTMLInputElement>('[name="title"]'))?.focus();
 }
 
 export function bindReplyForm(

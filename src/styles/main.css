@@ -321,6 +321,27 @@ main {
   margin: 0;
 }
 
+.home-boards-footer {
+  margin-top: 14px;
+  padding-top: 10px;
+  text-align: center;
+}
+
+.btn-subtle {
+  background: none;
+  border: none;
+  padding: 2px 4px;
+  font: inherit;
+  font-size: 0.82em;
+  color: #999;
+  cursor: pointer;
+}
+
+.btn-subtle:hover {
+  color: #666;
+  text-decoration: underline;
+}
+
 .board-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(9.5rem, 1fr));
