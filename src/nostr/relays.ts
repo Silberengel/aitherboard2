@@ -1,5 +1,6 @@
 import { type Event, SimplePool } from 'nostr-tools';
 import { DEFAULT_RELAYS, KIND, loadSettings } from '../types';
+import { getActivePubkey, resolveSigningIdentity } from './session-identity';
 
 export interface RelayInfo {
   url: string;
@@ -121,28 +122,23 @@ export function clearUserRelayPrefs(): void {
 }
 
 export async function ensureUserRelayPrefs(): Promise<UserRelayPrefs | null> {
-  if (!window.nostr?.getPublicKey) return null;
+  await resolveSigningIdentity();
+  const pubkey = getActivePubkey();
+  if (cachedPrefs?.pubkey === pubkey) return cachedPrefs;
 
-  try {
-    const pubkey = await window.nostr.getPublicKey();
-    if (cachedPrefs?.pubkey === pubkey) return cachedPrefs;
+  const relays = bootstrapRelays();
+  const [lists, blocked] = await Promise.all([
+    fetchRelayLists(pubkey, relays),
+    fetchBlockedRelays(pubkey, relays),
+  ]);
 
-    const relays = bootstrapRelays();
-    const [lists, blocked] = await Promise.all([
-      fetchRelayLists(pubkey, relays),
-      fetchBlockedRelays(pubkey, relays),
-    ]);
-
-    cachedPrefs = {
-      pubkey,
-      inbox: lists.inbox,
-      outbox: lists.outbox,
-      blocked: new Set(blocked.map(normalizeRelayUrl)),
-    };
-    return cachedPrefs;
-  } catch {
-    return null;
-  }
+  cachedPrefs = {
+    pubkey,
+    inbox: lists.inbox,
+    outbox: lists.outbox,
+    blocked: new Set(blocked.map(normalizeRelayUrl)),
+  };
+  return cachedPrefs;
 }
 
 export async function getReadRelays(): Promise<string[]> {

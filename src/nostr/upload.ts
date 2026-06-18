@@ -37,7 +37,7 @@ async function uploadToEndpoint(endpoint: string, file: File): Promise<UploadRes
 
   if (!res.ok) {
     if (res.status === 401) {
-      throw new Error('Upload unauthorized — approve the auth request in your Nostr extension');
+      throw new Error('Upload unauthorized');
     }
     throw new Error(`HTTP ${res.status}`);
   }

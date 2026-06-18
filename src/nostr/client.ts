@@ -5,6 +5,7 @@ import {
   nip19,
 } from 'nostr-tools';
 import { displayNameFromProfile } from './profiles';
+import { anonDisplayName, isAnonSessionPubkey } from './session-identity';
 import { getReadRelays } from './relays';
 import { eventCache } from '../cache/event-cache';
 import { KIND, loadSettings, type ThreadStats } from '../types';
@@ -142,6 +143,7 @@ class NostrClient {
   }
 
   displayName(profile: Event | undefined, pubkey: string): string {
+    if (isAnonSessionPubkey(pubkey)) return anonDisplayName(pubkey);
     return displayNameFromProfile(profile, pubkey);
   }
 

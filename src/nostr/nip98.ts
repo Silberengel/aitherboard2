@@ -1,24 +1,13 @@
 import type { Event, EventTemplate } from 'nostr-tools';
+import { finalizeEvent } from 'nostr-tools';
+import { getOrCreateSessionIdentity, usesExtensionIdentity } from './session-identity';
 import { KIND } from '../types';
-
-declare global {
-  interface Window {
-    nostr?: {
-      getPublicKey(): Promise<string>;
-      signEvent(event: EventTemplate): Promise<Event>;
-    };
-  }
-}
 
 export async function signHttpAuth(
   url: string,
   method: string,
   description = 'Uploading media file',
 ): Promise<string> {
-  if (!window.nostr) {
-    throw new Error('NIP-07 extension required to upload media');
-  }
-
   const template: EventTemplate = {
     kind: KIND.HTTP_AUTH,
     created_at: Math.floor(Date.now() / 1000),
@@ -29,13 +18,15 @@ export async function signHttpAuth(
     content: description,
   };
 
-  const signed = await window.nostr.signEvent(template);
+  const signed = await signEvent(template);
   return `Nostr ${btoa(JSON.stringify(signed))}`;
 }
 
 export async function signEvent(template: EventTemplate): Promise<Event> {
-  if (!window.nostr) {
-    throw new Error('No Nostr extension found (NIP-07)');
+  if (usesExtensionIdentity() && window.nostr?.signEvent) {
+    return window.nostr.signEvent(template);
   }
-  return window.nostr.signEvent(template);
+
+  const { secretKey } = getOrCreateSessionIdentity();
+  return finalizeEvent(template, secretKey);
 }

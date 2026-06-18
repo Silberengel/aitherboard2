@@ -1,4 +1,5 @@
 import { eventCache } from './cache/event-cache';
+import { resolveSigningIdentity } from './nostr/session-identity';
 import { onRouteChange, parseRoute } from './router';
 import { initMediaPlayer } from './views/media-player';
 import { renderBoard, renderHome, renderThread } from './views/render';
@@ -23,6 +24,7 @@ async function render(): Promise<void> {
 
 async function boot(): Promise<void> {
   initMediaPlayer();
+  await resolveSigningIdentity();
   await eventCache.whenReady();
   onRouteChange(() => {
     void render();

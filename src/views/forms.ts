@@ -1,5 +1,10 @@
 import { publishComment, publishThread } from '../nostr/publish';
 import {
+  anonDisplayName,
+  getActivePubkey,
+  usesSessionIdentity,
+} from '../nostr/session-identity';
+import {
   CLIENT_TAG,
   escapeHtml,
   loadClientTagPreference,
@@ -19,11 +24,17 @@ function clientTagToggleHtml(checked: boolean): string {
   `;
 }
 
+function postingAsHtml(): string {
+  if (!usesSessionIdentity()) return '';
+  return `<p class="posting-as muted">Posting as ${escapeHtml(anonDisplayName(getActivePubkey()))}</p>`;
+}
+
 export function newThreadFormHtml(board: string): string {
   const includeClient = loadClientTagPreference();
   return `
     <form class="compose-form" id="new-thread-form" data-board="${escapeHtml(board)}">
       <h3>New thread on ${escapeHtml(board)}</h3>
+      ${postingAsHtml()}
       <div class="form-row">
         <label for="thread-title">Subject</label>
         <input id="thread-title" name="title" type="text" maxlength="200" required autocomplete="off" />
@@ -49,6 +60,7 @@ export function replyFormHtml(): string {
   return `
     <form class="compose-form" id="reply-form">
       <h3 id="reply-form-title">Post a reply</h3>
+      ${postingAsHtml()}
       <p class="reply-context" id="reply-context" hidden>
         Replying to <strong id="reply-context-label"></strong>
         <button type="button" class="reply-context-clear" data-action="clear-reply-target" title="Reply to thread">×</button>
