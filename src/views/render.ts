@@ -195,6 +195,23 @@ export async function renderBoard(root: HTMLElement, tag: string): Promise<void>
   let showNewForm = false;
   let threads: Awaited<ReturnType<typeof nostr.fetchBoardThreads>> = [];
   let stats = new Map<string, { replyCount: number; lastBump: number }>();
+  let bumpStatsLoaded = false;
+
+  async function refreshBumpStats(): Promise<void> {
+    const comments = await nostr.fetchCommentsForThreads(
+      threads.slice(0, 50).map((t) => t.id),
+    );
+    stats = nostr.computeThreadStats(threads, comments);
+    bumpStatsLoaded = true;
+    renderList();
+  }
+
+  function applyCachedBumpStats(): void {
+    const cachedComments = threads
+      .slice(0, 50)
+      .flatMap((t) => eventCache.getCommentsForThread(t.id));
+    stats = nostr.computeThreadStats(threads, cachedComments);
+  }
 
   function renderList(): void {
     bumpBtn.classList.toggle('active', sort === 'bump');
@@ -256,6 +273,7 @@ export async function renderBoard(root: HTMLElement, tag: string): Promise<void>
     if (sort === 'bump') return;
     sort = 'bump';
     renderList();
+    if (!bumpStatsLoaded) void refreshBumpStats();
   });
 
   newBtn.addEventListener('click', (e) => {
@@ -272,11 +290,9 @@ export async function renderBoard(root: HTMLElement, tag: string): Promise<void>
   });
 
   threads = await nostr.fetchBoardThreads(tag);
-  const allComments = await Promise.all(
-    threads.slice(0, 50).map((t) => nostr.fetchComments(t.id)),
-  );
-  stats = nostr.computeThreadStats(threads, allComments.flat());
+  applyCachedBumpStats();
   renderList();
+  if (sort === 'bump') void refreshBumpStats();
 }
 
 export async function renderThread(root: HTMLElement, id: string): Promise<void> {

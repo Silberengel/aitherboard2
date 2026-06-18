@@ -1,6 +1,6 @@
 import { type Event, SimplePool } from 'nostr-tools';
 import { DEFAULT_RELAYS, KIND, loadSettings } from '../types';
-import { getActivePubkey, resolveSigningIdentity } from './session-identity';
+import { getActivePubkey, resolveSigningIdentity, usesExtensionIdentity } from './session-identity';
 
 export interface RelayInfo {
   url: string;
@@ -123,6 +123,8 @@ export function clearUserRelayPrefs(): void {
 
 export async function ensureUserRelayPrefs(): Promise<UserRelayPrefs | null> {
   await resolveSigningIdentity();
+  if (!usesExtensionIdentity()) return null;
+
   const pubkey = getActivePubkey();
   if (cachedPrefs?.pubkey === pubkey) return cachedPrefs;
 

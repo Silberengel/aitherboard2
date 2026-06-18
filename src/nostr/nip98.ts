@@ -1,6 +1,6 @@
 import type { Event, EventTemplate } from 'nostr-tools';
 import { finalizeEvent } from 'nostr-tools';
-import { getOrCreateSessionIdentity, usesExtensionIdentity } from './session-identity';
+import { getOrCreateSessionIdentity, hasNip07 } from './session-identity';
 import { KIND } from '../types';
 
 export async function signHttpAuth(
@@ -23,7 +23,7 @@ export async function signHttpAuth(
 }
 
 export async function signEvent(template: EventTemplate): Promise<Event> {
-  if (usesExtensionIdentity() && window.nostr?.signEvent) {
+  if (hasNip07() && window.nostr?.signEvent) {
     return window.nostr.signEvent(template);
   }
 

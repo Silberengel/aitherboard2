@@ -5,6 +5,7 @@ import { resolveSigningIdentity, usesExtensionIdentity } from './nostr/session-i
 import { onRouteChange, parseRoute, type Route } from './router';
 import { initMediaPlayer } from './views/media-player';
 import { renderBoard, renderHome, renderThread } from './views/render';
+import { initSiteBannerIdentity, updateSiteBannerIdentity } from './views/site-banner-identity';
 import { updateSiteFooter } from './views/site-footer';
 
 const app = document.getElementById('app')!;
@@ -34,10 +35,12 @@ async function render(): Promise<void> {
 
   if (keepScroll) window.scrollTo(0, scrollY);
   updateSiteFooter();
+  void updateSiteBannerIdentity();
 }
 
 async function boot(): Promise<void> {
   initMediaPlayer();
+  initSiteBannerIdentity();
   await resolveSigningIdentity();
   if (usesExtensionIdentity()) {
     await syncBoardDeletionsOnLogin();
@@ -45,6 +48,7 @@ async function boot(): Promise<void> {
   await ensureMuteList();
   await eventCache.whenReady();
   updateSiteFooter();
+  await updateSiteBannerIdentity();
   onRouteChange(() => {
     void render();
   });

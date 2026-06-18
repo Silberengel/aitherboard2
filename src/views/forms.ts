@@ -1,7 +1,11 @@
 import { publishComment, publishThread } from '../nostr/publish';
+import { ensureMuteList } from '../nostr/mute-list';
+import { syncBoardDeletionsOnLogin } from '../nostr/deletions';
 import {
   anonDisplayName,
   getActivePubkey,
+  resolveSigningIdentity,
+  usesExtensionIdentity,
   usesSessionIdentity,
 } from '../nostr/session-identity';
 import {
@@ -27,6 +31,38 @@ function clientTagToggleHtml(checked: boolean): string {
 function postingAsHtml(): string {
   if (!usesSessionIdentity()) return '';
   return `<p class="posting-as muted">Posting as ${escapeHtml(anonDisplayName(getActivePubkey()))}</p>`;
+}
+
+function refreshPostingAsLabel(form: HTMLFormElement): void {
+  const existing = form.querySelector('.posting-as');
+  if (usesSessionIdentity()) {
+    const html = postingAsHtml();
+    if (existing) {
+      existing.outerHTML = html;
+    } else {
+      form.querySelector('h3')?.insertAdjacentHTML('afterend', html);
+    }
+  } else {
+    existing?.remove();
+  }
+}
+
+function bindExtensionIdentityRefresh(form: HTMLFormElement): void {
+  const tryUnlock = (): void => {
+    void (async () => {
+      const hadExtension = usesExtensionIdentity();
+      await resolveSigningIdentity(true);
+      refreshPostingAsLabel(form);
+      if (!hadExtension && usesExtensionIdentity()) {
+        await syncBoardDeletionsOnLogin();
+        await ensureMuteList();
+      }
+    })();
+  };
+
+  for (const el of form.querySelectorAll('input, textarea')) {
+    el.addEventListener('focus', tryUnlock, { once: true });
+  }
 }
 
 export function newThreadFormHtml(board: string): string {
@@ -172,6 +208,7 @@ export function bindNewThreadForm(
   bindMediaAttach(form, '[name="content"]', (msg, isError) => setFormStatus(form, msg, isError));
   bindClearButton(form);
   bindComposeTextarea(form);
+  bindExtensionIdentityRefresh(form);
 
   form.querySelector('[data-action="cancel"]')?.addEventListener('click', () => {
     onCancel?.();
@@ -233,6 +270,7 @@ export function bindReplyForm(
   bindMediaAttach(form, '[name="content"]', (msg, isError) => setFormStatus(form, msg, isError));
   bindClearButton(form, { clearTitle: false });
   bindComposeTextarea(form);
+  bindExtensionIdentityRefresh(form);
 
   form.querySelector('[data-action="clear-reply-target"]')?.addEventListener('click', () => {
     setReplyTarget(null);

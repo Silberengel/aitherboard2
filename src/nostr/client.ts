@@ -86,12 +86,30 @@ class NostrClient {
   }
 
   async fetchComments(threadId: string): Promise<Event[]> {
+    return this.fetchCommentsForThreads([threadId]);
+  }
+
+  /** Batch-fetch comments for many threads (few relay REQs instead of one per thread). */
+  async fetchCommentsForThreads(threadIds: string[]): Promise<Event[]> {
     await eventCache.whenReady();
 
-    const cached = eventCache.getCommentsForThread(threadId);
-    const fresh = await this.fetchFromRelays([
-      { kinds: [KIND.COMMENT], '#E': [threadId], limit: 500 },
-    ]);
+    const ids = [...new Set(threadIds)].slice(0, 50);
+    if (ids.length === 0) return [];
+
+    const cached: Event[] = [];
+    for (const id of ids) {
+      cached.push(...eventCache.getCommentsForThread(id));
+    }
+
+    const fresh: Event[] = [];
+    const chunkSize = 10;
+    for (let i = 0; i < ids.length; i += chunkSize) {
+      const chunk = ids.slice(i, i + chunkSize);
+      const batch = await this.fetchFromRelays([
+        { kinds: [KIND.COMMENT], '#E': chunk, limit: 500 },
+      ]);
+      fresh.push(...batch);
+    }
     eventCache.putMany(fresh);
 
     const byId = new Map<string, Event>();
