@@ -1056,19 +1056,8 @@ body.media-player-open {
   white-space: nowrap;
 }
 
-.thread-date-line {
-  display: flex;
-  gap: 0.35em;
-  align-items: baseline;
-}
-
 .thread-date-line + .thread-date-line {
   margin-top: 3px;
-}
-
-.thread-date-label {
-  color: #707070;
-  flex-shrink: 0;
 }
 
 @media (max-width: 600px) {

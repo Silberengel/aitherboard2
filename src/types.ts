@@ -91,14 +91,18 @@ export function truncate(text: string, max = 120): string {
   return `${clean.slice(0, max - 1)}…`;
 }
 
+export function formatCompactTime(ts: number): string {
+  const d = new Date(ts * 1000);
+  const dd = String(d.getDate()).padStart(2, '0');
+  const mm = String(d.getMonth() + 1).padStart(2, '0');
+  const yy = String(d.getFullYear()).slice(-2);
+  const hh = String(d.getHours()).padStart(2, '0');
+  const min = String(d.getMinutes()).padStart(2, '0');
+  return `${dd}.${mm}.${yy} ${hh}:${min}`;
+}
+
 export function formatTime(ts: number): string {
-  return new Date(ts * 1000).toLocaleString(undefined, {
-    year: 'numeric',
-    month: 'short',
-    day: 'numeric',
-    hour: '2-digit',
-    minute: '2-digit',
-  });
+  return formatCompactTime(ts);
 }
 
 export function escapeHtml(text: string): string {

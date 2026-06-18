@@ -6,7 +6,6 @@ import { buildEmojiLookup } from '../nostr/emoji';
 import { getCommentParentId } from '../nostr/comments';
 import { nostr } from '../nostr/client';
 import { jumbleUserUrl } from '../nostr/jumble-links';
-import { nip05FromProfile } from '../nostr/profiles';
 import { getActivePubkey } from '../nostr/session-identity';
 import { indexReactionsByTarget, voteScore } from '../nostr/votes';
 import { navigate } from '../router';
@@ -173,9 +172,7 @@ function navTrail(parts: string[]): string {
 function authorBadgeHtml(profile: Event | undefined, pubkey: string): string {
   const name = nostr.displayName(profile, pubkey);
   const npub = nostr.npub(pubkey);
-  const nip05 = nip05FromProfile(profile);
-  const nip05Html = nip05 ? `<span class="nip05">${escapeHtml(nip05)}</span>` : '';
-  return `<a class="name" href="${escapeHtml(jumbleUserUrl(npub))}" target="_blank" rel="noopener noreferrer" title="${escapeHtml(npub)}">${escapeHtml(name)}</a>${nip05Html}`;
+  return `<a class="name" href="${escapeHtml(jumbleUserUrl(npub))}" target="_blank" rel="noopener noreferrer" title="${escapeHtml(npub)}">${escapeHtml(name)}</a>`;
 }
 
 function authorListHtml(profile: Event | undefined, pubkey: string): string {
@@ -188,14 +185,8 @@ function authorListHtml(profile: Event | undefined, pubkey: string): string {
 function threadDatesHtml(createdAt: number, lastBump: number): string {
   return `
     <div class="thread-dates">
-      <div class="thread-date-line">
-        <span class="thread-date-label">Created</span>
-        <span class="mono">${escapeHtml(formatTime(createdAt))}</span>
-      </div>
-      <div class="thread-date-line">
-        <span class="thread-date-label">Bumped</span>
-        <span class="mono">${escapeHtml(formatTime(lastBump))}</span>
-      </div>
+      <div class="thread-date-line mono" title="Created">${escapeHtml(formatTime(createdAt))}</div>
+      <div class="thread-date-line mono" title="Bumped">${escapeHtml(formatTime(lastBump))}</div>
     </div>
   `;
 }
