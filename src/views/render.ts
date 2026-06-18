@@ -1,6 +1,7 @@
 import type { Event } from 'nostr-tools';
 import { filterBoards, type BoardEntry } from '../board-search';
 import { eventCache } from '../cache/event-cache';
+import { bindUnreadDismissals, isUnread, markAllRead } from '../cache/read-state';
 import { renderPostBodies } from '../content/render';
 import { buildEmojiLookup } from '../nostr/emoji';
 import { getCommentParentId } from '../nostr/comments';
@@ -229,8 +230,10 @@ function renderCommentsFlatHtml(
 ): string {
   return comments
     .map(
-      (c) => `
-        <article class="post reply" id="post-${escapeHtml(c.id)}">
+      (c) => {
+        const unread = isUnread(c.created_at);
+        return `
+        <article class="post reply${unread ? ' is-unread' : ''}" id="post-${escapeHtml(c.id)}"${unread ? ` data-activity-at="${c.created_at}"` : ''}>
           ${renderPostHeader(
             c,
             profiles,
@@ -239,7 +242,8 @@ function renderCommentsFlatHtml(
           )}
           <div class="post-body">${bodies.get(c.id) ?? ''}</div>
         </article>
-      `,
+      `;
+      },
     )
     .join('');
 }
@@ -256,6 +260,7 @@ export async function renderBoard(root: HTMLElement, tag: string): Promise<void>
           <button type="button" data-sort="bump" class="active">Bump order</button>
           <button type="button" data-sort="new">Newest</button>
           <button type="button" data-sort="top">Top</button>
+          <button type="button" id="mark-all-read-btn">Mark all read</button>
           <button type="button" id="new-thread-btn" class="btn">New thread</button>
         </div>
         <div id="board-list"><p class="muted">Loading threads…</p></div>
@@ -269,6 +274,7 @@ export async function renderBoard(root: HTMLElement, tag: string): Promise<void>
   const newBtn = panel.querySelector<HTMLButtonElement>('[data-sort="new"]')!;
   const topBtn = panel.querySelector<HTMLButtonElement>('[data-sort="top"]')!;
   const newThreadBtn = panel.querySelector<HTMLButtonElement>('#new-thread-btn')!;
+  const markAllReadBtn = panel.querySelector<HTMLButtonElement>('#mark-all-read-btn')!;
 
   let sort: 'bump' | 'new' | 'top' = 'bump';
   let showNewForm = false;
@@ -357,8 +363,10 @@ export async function renderBoard(root: HTMLElement, tag: string): Promise<void>
             ${sorted
               .map((t) => {
                 const s = stats.get(t.id);
+                const activityAt = s?.lastBump ?? t.created_at;
+                const unread = isUnread(activityAt);
                 return `
-                  <tr>
+                  <tr class="${unread ? 'is-unread' : ''}"${unread ? ` data-activity-at="${activityAt}"` : ''}>
                     <td class="num">${s?.replyCount ?? 0}</td>
                     ${showScores ? `<td class="num">${boardScoreHtml(voteScores.has(t.id) ? voteScores.get(t.id)! : null)}</td>` : ''}
                     <td class="col-subject">
@@ -386,8 +394,15 @@ export async function renderBoard(root: HTMLElement, tag: string): Promise<void>
       );
     }
 
+    bindUnreadDismissals(listEl, 'tr.is-unread');
     window.scrollTo(0, scrollY);
   }
+
+  markAllReadBtn.addEventListener('click', (e) => {
+    e.preventDefault();
+    markAllRead();
+    renderList();
+  });
 
   bumpBtn.addEventListener('click', (e) => {
     e.preventDefault();
@@ -514,6 +529,7 @@ export async function renderThread(root: HTMLElement, id: string): Promise<void>
           <span>Sort:</span>
           <button type="button" data-reply-sort="old" class="active">Old</button>
           <button type="button" data-reply-sort="top">Top</button>
+          <button type="button" id="mark-all-read-btn">Mark all read</button>
         </div>
         ${replyFormHtml()}
         <div id="reply-list"></div>
@@ -526,6 +542,7 @@ export async function renderThread(root: HTMLElement, id: string): Promise<void>
     let replySort: ReplySortMode = 'old';
     const oldReplyBtn = main.querySelector<HTMLButtonElement>('[data-reply-sort="old"]')!;
     const topReplyBtn = main.querySelector<HTMLButtonElement>('[data-reply-sort="top"]')!;
+    const markAllReadBtn = main.querySelector<HTMLButtonElement>('#mark-all-read-btn')!;
     const replyListEl = main.querySelector('#reply-list')!;
 
     function renderReplyList(): void {
@@ -543,7 +560,14 @@ export async function renderThread(root: HTMLElement, id: string): Promise<void>
       );
       bindVoteButtons(main, voteTargets, reactionsByTarget, postIdSet);
       bindThreadInteractions(main);
+      bindUnreadDismissals(replyListEl, 'article.is-unread');
     }
+
+    markAllReadBtn.addEventListener('click', (e) => {
+      e.preventDefault();
+      markAllRead();
+      renderReplyList();
+    });
 
     oldReplyBtn.addEventListener('click', (e) => {
       e.preventDefault();

@@ -691,6 +691,21 @@ body.media-player-open {
   background: #fff;
 }
 
+tr.is-unread {
+  background: #f5dce1;
+  cursor: pointer;
+}
+
+tr.is-unread td {
+  border-bottom-color: #e8c4cc;
+}
+
+article.post.is-unread {
+  background: #f5dce1;
+  border-color: #e8c4cc;
+  cursor: pointer;
+}
+
 .post.post-highlight {
   background: #f5dce1;
 }

@@ -1,7 +1,13 @@
 import { eventCache } from './cache/event-cache';
+import { initReadStateForPubkey } from './cache/read-state';
 import { ensureMuteList } from './nostr/mute-list';
 import { syncBoardDeletionsOnLogin } from './nostr/deletions';
-import { resolveSigningIdentity, usesExtensionIdentity } from './nostr/session-identity';
+import {
+  getActivePubkey,
+  onIdentityChange,
+  resolveSigningIdentity,
+  usesExtensionIdentity,
+} from './nostr/session-identity';
 import { onRouteChange, parseRoute, type Route } from './router';
 import { initMediaPlayer } from './views/media-player';
 import { renderBoard, renderHome, renderThread } from './views/render';
@@ -38,10 +44,16 @@ async function render(): Promise<void> {
   void updateSiteBannerIdentity();
 }
 
+function syncReadState(): void {
+  initReadStateForPubkey(getActivePubkey());
+}
+
 async function boot(): Promise<void> {
   initMediaPlayer();
   initSiteBannerIdentity();
   await resolveSigningIdentity();
+  syncReadState();
+  onIdentityChange(syncReadState);
   if (usesExtensionIdentity()) {
     await syncBoardDeletionsOnLogin();
   }
