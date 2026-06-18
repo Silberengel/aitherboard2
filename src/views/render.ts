@@ -72,10 +72,18 @@ function boardDescription(tag: string): string {
   return descriptions[tag] ?? '—';
 }
 
+function boardLink(tag: string): string {
+  return `<a href="#/board/${encodeURIComponent(tag)}">${escapeHtml(tag)}</a>`;
+}
+
+function navTrail(parts: string[]): string {
+  return parts.join('<span class="nav-sep"> / </span>');
+}
+
 export async function renderBoard(root: HTMLElement, tag: string): Promise<void> {
   root.innerHTML = `
     <header class="site-header compact">
-      <h1><a href="#/">aitherboard</a> / <a href="#/board/${encodeURIComponent(tag)}">/${escapeHtml(tag)}/</a></h1>
+      <nav class="breadcrumb">${navTrail([`<a href="#/">aitherboard</a>`, boardLink(tag)])}</nav>
     </header>
     <main>
       <section class="panel">
@@ -202,13 +210,16 @@ export async function renderThread(root: HTMLElement, id: string): Promise<void>
     const emoji = await buildEmojiLookup([thread, ...comments]);
     const bodies = renderPostBodies([thread, ...comments], emoji);
 
-    main.innerHTML = `
-      <nav class="breadcrumb">
-        <a href="#/">home</a> »
-        <a href="#/board/${encodeURIComponent(board)}">/${escapeHtml(board)}/</a> »
-        thread
-      </nav>
+    const header = root.querySelector('.site-header');
+    if (header) {
+      header.innerHTML = `<nav class="breadcrumb">${navTrail([
+        `<a href="#/">aitherboard</a>`,
+        boardLink(board),
+        'thread',
+      ])}</nav>`;
+    }
 
+    main.innerHTML = `
       <article class="post op">
         <div class="post-meta">
           <span class="name">${escapeHtml(opName)}</span>

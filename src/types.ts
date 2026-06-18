@@ -30,6 +30,7 @@ export interface CachedEventRecord {
 
 export interface AppSettings {
   relays: string[];
+  mediaUploadServer?: string;
 }
 
 export const DEFAULT_RELAYS = [
@@ -37,6 +38,8 @@ export const DEFAULT_RELAYS = [
   'wss://nos.lol',
   'wss://relay.primal.net',
 ];
+
+export const DEFAULT_MEDIA_UPLOAD_SERVER = 'https://nostr.build';
 
 export const CACHE_MAX_EVENTS = 3000;
 export const CACHE_MAX_AGE_MS = 180 * 24 * 60 * 60 * 1000; // ~6 months
@@ -104,14 +107,22 @@ export function shortId(id: string): string {
 export function loadSettings(): AppSettings {
   try {
     const raw = localStorage.getItem('aitherboard2_settings');
-    if (!raw) return { relays: [...DEFAULT_RELAYS] };
+    if (!raw) {
+      return { relays: [...DEFAULT_RELAYS], mediaUploadServer: DEFAULT_MEDIA_UPLOAD_SERVER };
+    }
     const parsed = JSON.parse(raw) as AppSettings;
     if (!Array.isArray(parsed.relays) || parsed.relays.length === 0) {
-      return { relays: [...DEFAULT_RELAYS] };
+      return {
+        relays: [...DEFAULT_RELAYS],
+        mediaUploadServer: parsed.mediaUploadServer ?? DEFAULT_MEDIA_UPLOAD_SERVER,
+      };
     }
-    return parsed;
+    return {
+      ...parsed,
+      mediaUploadServer: parsed.mediaUploadServer ?? DEFAULT_MEDIA_UPLOAD_SERVER,
+    };
   } catch {
-    return { relays: [...DEFAULT_RELAYS] };
+    return { relays: [...DEFAULT_RELAYS], mediaUploadServer: DEFAULT_MEDIA_UPLOAD_SERVER };
   }
 }
 

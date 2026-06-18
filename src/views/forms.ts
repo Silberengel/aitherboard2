@@ -5,6 +5,7 @@ import {
   loadClientTagPreference,
   saveClientTagPreference,
 } from '../types';
+import { bindMediaAttach, isFormUploading, mediaAttachHtml } from './media-attach';
 
 function clientTagToggleHtml(checked: boolean): string {
   return `
@@ -21,14 +22,15 @@ export function newThreadFormHtml(board: string): string {
   const includeClient = loadClientTagPreference();
   return `
     <form class="compose-form" id="new-thread-form" data-board="${escapeHtml(board)}">
-      <h3>New thread on /${escapeHtml(board)}/</h3>
+      <h3>New thread on ${escapeHtml(board)}</h3>
       <div class="form-row">
         <label for="thread-title">Subject</label>
         <input id="thread-title" name="title" type="text" maxlength="200" required autocomplete="off" />
       </div>
       <div class="form-row">
         <label for="thread-content">Comment</label>
-        <textarea id="thread-content" name="content" rows="8" placeholder="Paste image/audio/video URLs on their own line."></textarea>
+        ${mediaAttachHtml()}
+        <textarea id="thread-content" name="content" rows="8" placeholder="Write your post. Paste screenshots here or use Upload media."></textarea>
       </div>
       ${clientTagToggleHtml(includeClient)}
       <div class="form-actions">
@@ -47,7 +49,8 @@ export function replyFormHtml(): string {
       <h3>Post a reply</h3>
       <div class="form-row">
         <label for="reply-content">Comment</label>
-        <textarea id="reply-content" name="content" rows="6" required placeholder="Paste image/audio/video URLs on their own line."></textarea>
+        ${mediaAttachHtml()}
+        <textarea id="reply-content" name="content" rows="6" required placeholder="Write your reply. Paste screenshots here or use Upload media."></textarea>
       </div>
       ${clientTagToggleHtml(includeClient)}
       <div class="form-actions">
@@ -67,7 +70,9 @@ function setFormStatus(form: HTMLFormElement, message: string, isError = false):
 
 function setFormBusy(form: HTMLFormElement, busy: boolean): void {
   form.querySelectorAll('button, input, textarea').forEach((el) => {
-    (el as HTMLButtonElement | HTMLInputElement | HTMLTextAreaElement).disabled = busy;
+    const input = el as HTMLButtonElement | HTMLInputElement | HTMLTextAreaElement;
+    if (input.matches('[data-media-file-input]')) return;
+    input.disabled = busy;
   });
 }
 
@@ -94,6 +99,7 @@ export function bindNewThreadForm(
   if (!form) return;
 
   bindClientTagToggle(form);
+  bindMediaAttach(form, '[name="content"]', (msg, isError) => setFormStatus(form, msg, isError));
 
   form.querySelector('[data-action="cancel"]')?.addEventListener('click', () => {
     onCancel?.();
@@ -102,6 +108,11 @@ export function bindNewThreadForm(
   form.addEventListener('submit', (e) => {
     e.preventDefault();
     void (async () => {
+      if (isFormUploading(form)) {
+        setFormStatus(form, 'Wait for uploads to finish', true);
+        return;
+      }
+
       const title = (form.querySelector('[name="title"]') as HTMLInputElement).value.trim();
       const content = (form.querySelector('[name="content"]') as HTMLTextAreaElement).value.trim();
       if (!title) return;
@@ -134,10 +145,16 @@ export function bindReplyForm(
   if (!form) return;
 
   bindClientTagToggle(form);
+  bindMediaAttach(form, '[name="content"]', (msg, isError) => setFormStatus(form, msg, isError));
 
   form.addEventListener('submit', (e) => {
     e.preventDefault();
     void (async () => {
+      if (isFormUploading(form)) {
+        setFormStatus(form, 'Wait for uploads to finish', true);
+        return;
+      }
+
       const content = (form.querySelector('[name="content"]') as HTMLTextAreaElement).value.trim();
       if (!content) return;
 
@@ -149,6 +166,9 @@ export function bindReplyForm(
       try {
         await publishComment({ thread, content, includeClientTag });
         (form.querySelector('[name="content"]') as HTMLTextAreaElement).value = '';
+        form.querySelector('[data-media-previews]')?.replaceChildren();
+        const previews = form.querySelector<HTMLElement>('[data-media-previews]');
+        if (previews) previews.hidden = true;
         setFormStatus(form, 'Posted!');
         setFormBusy(form, false);
         onSuccess();

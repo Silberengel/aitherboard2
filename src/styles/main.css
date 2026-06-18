@@ -162,8 +162,18 @@ th {
 }
 
 .breadcrumb {
-  margin-bottom: 8px;
+  margin: 0;
   font-size: 0.92rem;
+}
+
+.site-header .breadcrumb {
+  font-size: 1.1rem;
+  font-weight: bold;
+}
+
+.nav-sep {
+  color: #707070;
+  font-weight: normal;
 }
 
 .post {
@@ -345,6 +355,79 @@ th {
 
 .form-status.error {
   color: #c00;
+}
+
+.media-attach {
+  margin-bottom: 6px;
+}
+
+.media-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  margin-bottom: 6px;
+}
+
+.btn-file {
+  display: inline-block;
+  background: #fff;
+  border: 1px solid #b7c5d9;
+  padding: 3px 10px;
+  cursor: pointer;
+  font: inherit;
+  font-size: 0.92rem;
+}
+
+.btn-file input[type='file'] {
+  display: none;
+}
+
+.media-hint {
+  font-size: 0.85rem;
+}
+
+.media-previews {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+
+.media-preview-item {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  width: 72px;
+}
+
+.media-preview-thumb,
+.media-preview-placeholder {
+  width: 64px;
+  height: 64px;
+  object-fit: cover;
+  border: 1px solid #ccc;
+  background: #fff;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 1.2rem;
+  color: #707070;
+}
+
+.media-preview-label {
+  font-size: 0.75rem;
+  color: #707070;
+  max-width: 72px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.form-row textarea.drag-over {
+  outline: 2px dashed #b7c5d9;
+  background: #fafbff;
 }
 
 @media (max-width: 600px) {
