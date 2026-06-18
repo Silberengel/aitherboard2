@@ -57,11 +57,15 @@ async function fetchMuteListEvent(pubkey: string): Promise<Event | null> {
   const pool = new SimplePool();
   try {
     const events = await relayQueryQueue.run(() =>
-      pool.querySync(relays, {
-        kinds: [KIND.MUTE_LIST],
-        authors: [pubkey],
-        limit: 3,
-      }),
+      pool.querySync(
+        relays,
+        {
+          kinds: [KIND.MUTE_LIST],
+          authors: [pubkey],
+          limit: 3,
+        },
+        { maxWait: 5000 },
+      ),
     );
     if (events.length === 0) return null;
     return events.reduce((a, b) => (a.created_at >= b.created_at ? a : b));

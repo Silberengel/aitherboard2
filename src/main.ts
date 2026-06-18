@@ -1,6 +1,7 @@
 import { eventCache } from './cache/event-cache';
 import { initReadStateForPubkey } from './cache/read-state';
 import { ensureMuteList } from './nostr/mute-list';
+import { ensureUserRelayPrefs, getReadRelays } from './nostr/relays';
 import { syncBoardDeletionsOnLogin } from './nostr/deletions';
 import {
   getActivePubkey,
@@ -58,6 +59,8 @@ async function boot(): Promise<void> {
   await resolveSigningIdentity();
   syncReadState();
   onIdentityChange(syncReadState);
+  await ensureUserRelayPrefs();
+  void getReadRelays();
   if (usesExtensionIdentity()) {
     await syncBoardDeletionsOnLogin();
   }

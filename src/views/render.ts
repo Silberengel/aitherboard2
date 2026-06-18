@@ -104,8 +104,8 @@ export async function renderHome(root: HTMLElement): Promise<void> {
   const searchInput = root.querySelector<HTMLInputElement>('#board-search-input')!;
 
   try {
-    const boards = await nostr.discoverBoards();
     await eventCache.whenReady();
+    const boards = await nostr.discoverBoards();
 
     const defaultBoards = ['b', 'nostr', 'g', 'tech'];
     const allBoards = [...new Set([...defaultBoards, ...boards])];

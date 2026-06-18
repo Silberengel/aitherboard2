@@ -108,7 +108,7 @@ async function fetchKindEvents(
   const pool = new SimplePool();
   try {
     const events = await relayQueryQueue.run(() =>
-      pool.querySync(relays, { kinds: [kind], authors: [pubkey], limit: 3 }),
+      pool.querySync(relays, { kinds: [kind], authors: [pubkey], limit: 3 }, { maxWait: 5000 }),
     );
     return latestEvent(events);
   } finally {

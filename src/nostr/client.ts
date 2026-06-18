@@ -7,6 +7,7 @@ import {
 import { displayNameFromProfile } from './profiles';
 import { anonDisplayName, isAnonSessionPubkey, onIdentityChange } from './session-identity';
 import { ensureMuteList, filterMutedEvents, type MuteList } from './mute-list';
+import { queryCacheForFilter, queryCachedCommentsForTargets } from './filter-match';
 import { relayQueryQueue } from './relay-queue';
 import { getReadRelays } from './relays';
 import { eventCache } from '../cache/event-cache';
@@ -16,6 +17,13 @@ import { normalizeVoteContent, reactionTargetId } from './votes';
 const RELAY_QUERY_MS = 5000;
 const COMMENT_CHUNK = 15;
 const REACTION_CHUNK = 15;
+
+export interface FetchOpts {
+  /** When true, always query relays even if cache has matches. */
+  forceRelay?: boolean;
+  /** When true, return cache hits immediately and refresh relays in the background. */
+  cacheFirst?: boolean;
+}
 
 function chunkIds(ids: string[], size: number): string[][] {
   const chunks: string[][] = [];
@@ -60,25 +68,57 @@ class NostrClient {
     this.muteInFlight = null;
   }
 
-  async fetchEvents(filters: Filter[], useCache = true): Promise<Event[]> {
+  async fetchEvents(
+    filters: Filter[],
+    useCache = true,
+    opts?: FetchOpts,
+  ): Promise<Event[]> {
     await eventCache.whenReady();
+    const forceRelay = opts?.forceRelay ?? false;
+    const byId = new Map<string, Event>();
 
-    if (useCache) {
-      const idFilter = filters.find((f) => f.ids?.length);
-      if (idFilter?.ids) {
-        const cached = eventCache.getMany(idFilter.ids);
-        if (cached.length === idFilter.ids.length) {
-          void this.fetchFromRelays(filters).then((fresh) => eventCache.putMany(fresh));
-          const mutes = await this.getMuteList();
-          return filterMutedEvents(cached, mutes);
+    for (const filter of filters) {
+      const cached = useCache ? queryCacheForFilter(filter) : [];
+      for (const event of cached) byId.set(event.id, event);
+
+      if (filter.ids?.length) {
+        const missing = filter.ids.filter((id) => !byId.has(id));
+        if (missing.length === 0) {
+          if (!forceRelay) {
+            this.refreshFilterInBackground(filter);
+            continue;
+          }
         }
+        const ids = missing.length > 0 ? missing : filter.ids;
+        const fresh = await this.fetchFromRelays([{ ...filter, ids }]);
+        for (const event of fresh) byId.set(event.id, event);
+        continue;
       }
+
+      const cacheFirst =
+        opts?.cacheFirst ??
+        (filter.since != null || (filter.authors?.length ?? 0) > 0);
+      const skipRelay = !forceRelay && cacheFirst && cached.length > 0;
+
+      if (skipRelay) {
+        this.refreshFilterInBackground(filter);
+        continue;
+      }
+
+      const fresh = await this.fetchFromRelays([filter]);
+      for (const event of fresh) byId.set(event.id, event);
     }
 
-    const events = await this.fetchFromRelays(filters);
-    eventCache.putMany(events);
+    const events = [...byId.values()];
+    if (events.length > 0) eventCache.putMany(events);
     const mutes = await this.getMuteList();
     return filterMutedEvents(events, mutes);
+  }
+
+  private refreshFilterInBackground(filter: Filter): void {
+    void this.fetchFromRelays([filter]).then((events) => {
+      if (events.length > 0) eventCache.putMany(events);
+    });
   }
 
   private async querySingleFilter(filter: Filter): Promise<Event[]> {
@@ -86,11 +126,13 @@ class NostrClient {
     const inflight = this.inflightQueries.get(key);
     if (inflight) return inflight;
 
-    const work = relayQueryQueue.run(async () => {
+    // Resolve relays before acquiring the queue — getReadRelays may need the queue too.
+    const work = (async () => {
       const relays = await getReadRelays();
-      // One filter → all relays in parallel; next filter waits for this to finish.
-      return this.pool.querySync(relays, filter, { maxWait: RELAY_QUERY_MS });
-    });
+      return relayQueryQueue.run(() =>
+        this.pool.querySync(relays, filter, { maxWait: RELAY_QUERY_MS }),
+      );
+    })();
 
     this.inflightQueries.set(key, work);
     try {
@@ -140,22 +182,20 @@ class NostrClient {
   async fetchThread(threadId: string): Promise<Event | null> {
     const cached = eventCache.peek(threadId);
     if (cached?.kind === KIND.THREAD) {
-      void this.fetchEvents([{ ids: [threadId], kinds: [KIND.THREAD] }]);
+      this.refreshFilterInBackground({ ids: [threadId], kinds: [KIND.THREAD], limit: 1 });
       const mutes = await this.getMuteList();
       return filterMutedEvents([cached], mutes)[0] ?? null;
     }
-    const events = await this.fetchEvents([{ ids: [threadId], kinds: [KIND.THREAD] }]);
+    const events = await this.fetchEvents([{ ids: [threadId], kinds: [KIND.THREAD], limit: 1 }]);
     return events[0] ?? null;
   }
 
   async fetchBoardThreads(board: string, limit = 100): Promise<Event[]> {
     await eventCache.whenReady();
 
-    const cached = this.getCachedBoardThreads(board, limit);
-
-    const fresh = await this.fetchFromRelays([
-      { kinds: [KIND.THREAD], '#t': [board], limit },
-    ]);
+    const filter: Filter = { kinds: [KIND.THREAD], '#t': [board], limit };
+    const cached = queryCacheForFilter(filter);
+    const fresh = await this.fetchFromRelays([filter]);
     eventCache.putMany(fresh);
 
     const byId = new Map<string, Event>();
@@ -169,7 +209,10 @@ class NostrClient {
   }
 
   /** Batch-fetch comments for many threads (few relay REQs instead of one per thread). */
-  async fetchCommentsForThreads(threadIds: string[], opts?: { relay?: boolean }): Promise<Event[]> {
+  async fetchCommentsForThreads(
+    threadIds: string[],
+    opts?: { since?: number; forceRelay?: boolean },
+  ): Promise<Event[]> {
     await eventCache.whenReady();
 
     const ids = [...new Set(threadIds)].slice(0, 50);
@@ -178,16 +221,33 @@ class NostrClient {
     const byId = new Map<string, Event>();
     for (const id of ids) {
       for (const c of eventCache.getCommentsForThread(id)) {
+        if (opts?.since != null && c.created_at < opts.since) continue;
         byId.set(c.id, c);
       }
     }
 
-    const fetchRelay = opts?.relay !== false;
-    if (fetchRelay) {
-      const chunks = chunkIds(ids, COMMENT_CHUNK);
-      for (const chunk of chunks) {
+    const forceRelay = opts?.forceRelay ?? false;
+    const skipRelay = !forceRelay && opts?.since != null && byId.size > 0;
+
+    if (skipRelay) {
+      for (const chunk of chunkIds(ids, COMMENT_CHUNK)) {
+        const filter: Filter = {
+          kinds: [KIND.COMMENT],
+          '#E': chunk,
+          limit: 500,
+          since: opts!.since,
+        };
+        this.refreshFilterInBackground(filter);
+      }
+    } else {
+      for (const chunk of chunkIds(ids, COMMENT_CHUNK)) {
         const batch = await this.fetchFromRelays([
-          { kinds: [KIND.COMMENT], '#E': chunk, limit: 500 },
+          {
+            kinds: [KIND.COMMENT],
+            '#E': chunk,
+            limit: 500,
+            ...(opts?.since != null ? { since: opts.since } : {}),
+          },
         ]);
         for (const e of batch) byId.set(e.id, e);
       }
@@ -198,10 +258,57 @@ class NostrClient {
     return this.applyMuteFilter(merged);
   }
 
+  /** Comments replying to specific post IDs (via #e tags). */
+  async fetchRepliesToPosts(
+    postIds: string[],
+    opts?: { since?: number; forceRelay?: boolean; limit?: number },
+  ): Promise<Event[]> {
+    await eventCache.whenReady();
+
+    const ids = [...new Set(postIds)];
+    if (ids.length === 0) return [];
+
+    const byId = new Map<string, Event>();
+    for (const event of queryCachedCommentsForTargets(ids, opts?.since)) {
+      byId.set(event.id, event);
+    }
+
+    const forceRelay = opts?.forceRelay ?? false;
+    const limit = opts?.limit ?? 300;
+    const skipRelay = !forceRelay && opts?.since != null && byId.size > 0;
+
+    if (skipRelay) {
+      for (const chunk of chunkIds(ids, COMMENT_CHUNK)) {
+        const filter: Filter = {
+          kinds: [KIND.COMMENT],
+          '#e': chunk,
+          limit,
+          since: opts!.since,
+        };
+        this.refreshFilterInBackground(filter);
+      }
+    } else {
+      for (const chunk of chunkIds(ids, COMMENT_CHUNK)) {
+        const batch = await this.fetchFromRelays([
+          {
+            kinds: [KIND.COMMENT],
+            '#e': chunk,
+            limit,
+            ...(opts?.since != null ? { since: opts.since } : {}),
+          },
+        ]);
+        for (const e of batch) byId.set(e.id, e);
+      }
+      eventCache.putMany([...byId.values()]);
+    }
+
+    return this.applyMuteFilter([...byId.values()]);
+  }
+
   /** Batch-fetch kind 7 vote reactions for thread posts and replies. */
   async fetchReactionsForEvents(
     eventIds: string[],
-    opts?: { relay?: boolean; since?: number },
+    opts?: { since?: number; forceRelay?: boolean },
   ): Promise<Event[]> {
     await eventCache.whenReady();
 
@@ -215,10 +322,21 @@ class NostrClient {
       if (opts?.since == null || r.created_at >= opts.since) byId.set(r.id, r);
     }
 
-    const fetchRelay = opts?.relay !== false;
-    if (fetchRelay) {
-      const chunks = chunkIds(ids, REACTION_CHUNK);
-      for (const chunk of chunks) {
+    const forceRelay = opts?.forceRelay ?? false;
+    const skipRelay = !forceRelay && opts?.since != null && byId.size > 0;
+
+    if (skipRelay) {
+      for (const chunk of chunkIds(ids, REACTION_CHUNK)) {
+        const filter: Filter = {
+          kinds: [KIND.REACTION],
+          '#e': chunk,
+          limit: 300,
+          since: opts!.since,
+        };
+        this.refreshFilterInBackground(filter);
+      }
+    } else if (forceRelay || byId.size === 0 || opts?.since == null) {
+      for (const chunk of chunkIds(ids, REACTION_CHUNK)) {
         const batch = await this.fetchFromRelays([
           {
             kinds: [KIND.REACTION],
@@ -232,6 +350,16 @@ class NostrClient {
         }
       }
       eventCache.putMany([...byId.values()]);
+    } else {
+      for (const chunk of chunkIds(ids, REACTION_CHUNK)) {
+        const filter: Filter = {
+          kinds: [KIND.REACTION],
+          '#e': chunk,
+          limit: 300,
+          ...(opts?.since != null ? { since: opts.since } : {}),
+        };
+        this.refreshFilterInBackground(filter);
+      }
     }
 
     return this.applyMuteFilter([...byId.values()]);
@@ -271,13 +399,16 @@ class NostrClient {
   async discoverBoards(limit = 200): Promise<string[]> {
     await eventCache.whenReady();
 
-    const cached = eventCache.getByKind(KIND.THREAD).slice(0, limit);
-    const fresh = await this.fetchFromRelays([{ kinds: [KIND.THREAD], limit }]);
+    const filter: Filter = { kinds: [KIND.THREAD], limit };
+    const cached = queryCacheForFilter(filter);
+    const fresh = await this.fetchFromRelays([filter]);
     eventCache.putMany(fresh);
 
     const counts = new Map<string, number>();
     const mutes = await this.getMuteList();
-    for (const e of filterMutedEvents([...cached, ...fresh], mutes)) {
+    const byId = new Map<string, Event>();
+    for (const e of [...cached, ...fresh]) byId.set(e.id, e);
+    for (const e of filterMutedEvents([...byId.values()], mutes)) {
       for (const t of e.tags) {
         if (t[0] !== 't' || !t[1]) continue;
         counts.set(t[1], (counts.get(t[1]) ?? 0) + 1);

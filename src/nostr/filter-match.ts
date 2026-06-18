@@ -1,0 +1,66 @@
+import type { Event, Filter } from 'nostr-tools';
+import { eventCache } from '../cache/event-cache';
+import { KIND } from '../types';
+
+function tagValues(event: Event, name: string): string[] {
+  return event.tags.filter((t) => t[0] === name && t[1]).map((t) => t[1]!);
+}
+
+function referencesAnyTag(event: Event, name: string, values: string[]): boolean {
+  const onEvent = new Set(tagValues(event, name));
+  return values.some((v) => onEvent.has(v));
+}
+
+export function eventMatchesFilter(event: Event, filter: Filter): boolean {
+  if (filter.ids?.length && !filter.ids.includes(event.id)) return false;
+  if (filter.kinds?.length && !filter.kinds.includes(event.kind)) return false;
+  if (filter.authors?.length && !filter.authors.includes(event.pubkey)) return false;
+  if (filter.since != null && event.created_at < filter.since) return false;
+  if (filter.until != null && event.created_at > filter.until) return false;
+  if (filter['#e']?.length && !referencesAnyTag(event, 'e', filter['#e'])) return false;
+  if (filter['#E']?.length && !referencesAnyTag(event, 'E', filter['#E'])) return false;
+  if (filter['#p']?.length && !referencesAnyTag(event, 'p', filter['#p'])) return false;
+  if (filter['#t']?.length && !referencesAnyTag(event, 't', filter['#t'])) return false;
+  return true;
+}
+
+export function queryCacheForFilter(filter: Filter): Event[] {
+  let pool: Event[];
+  if (filter.ids?.length) {
+    pool = eventCache.getMany(filter.ids);
+  } else if (filter.kinds?.length === 1) {
+    pool = eventCache.getByKind(filter.kinds[0]!);
+  } else if (filter.kinds?.length) {
+    pool = filter.kinds.flatMap((kind) => eventCache.getByKind(kind));
+  } else {
+    return [];
+  }
+
+  const matched = pool.filter((e) => eventMatchesFilter(e, filter));
+  matched.sort((a, b) => b.created_at - a.created_at);
+  if (filter.limit != null) return matched.slice(0, filter.limit);
+  return matched;
+}
+
+export function commentReferencesAny(event: Event, targetIds: Iterable<string>): boolean {
+  const targets = new Set(targetIds);
+  return event.tags.some(
+    (t) => (t[0] === 'e' || t[0] === 'E') && t[1] && targets.has(t[1]),
+  );
+}
+
+export function queryCachedCommentsForTargets(
+  targetIds: Iterable<string>,
+  since?: number,
+): Event[] {
+  const targets = new Set(targetIds);
+  if (targets.size === 0) return [];
+
+  return eventCache
+    .getByKind(KIND.COMMENT)
+    .filter((e) => {
+      if (since != null && e.created_at < since) return false;
+      return commentReferencesAny(e, targets);
+    })
+    .sort((a, b) => b.created_at - a.created_at);
+}

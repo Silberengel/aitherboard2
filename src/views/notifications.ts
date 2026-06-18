@@ -324,12 +324,12 @@ export async function renderNotifications(root: HTMLElement): Promise<void> {
   const ageSelect = panel.querySelector<HTMLSelectElement>('#notification-age')!;
   const viewerPubkey = getActivePubkey();
 
-  async function loadList(nextAge: NotificationAge): Promise<void> {
+  async function loadList(nextAge: NotificationAge, forceRelay = false): Promise<void> {
     age = nextAge;
     listEl.innerHTML = '<p class="muted">Loading…</p>';
 
     try {
-      const items = await fetchNotifications(viewerPubkey, age);
+      const items = await fetchNotifications(viewerPubkey, age, { forceRelay });
       if (gen !== notificationsRenderGen) return;
 
       const threadIds = [...new Set(items.map((i) => i.threadId))];
@@ -407,8 +407,8 @@ export async function renderNotifications(root: HTMLElement): Promise<void> {
     const next = ageSelect.value as NotificationAge;
     if (!NOTIFICATION_AGE_OPTIONS.some((o) => o.value === next)) return;
     saveNotificationAge(next);
-    void loadList(next);
+    void loadList(next, true);
   });
 
-  await loadList(age);
+  await loadList(age, false);
 }
