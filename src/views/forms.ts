@@ -6,6 +6,7 @@ import {
   saveClientTagPreference,
 } from '../types';
 import { bindMediaAttach, clearMediaAttach, isFormUploading, mediaAttachHtml } from './media-attach';
+import { bindMentionAutocomplete } from './mention-autocomplete';
 
 function clientTagToggleHtml(checked: boolean): string {
   return `
@@ -30,7 +31,7 @@ export function newThreadFormHtml(board: string): string {
       <div class="form-row">
         <label for="thread-content">Comment</label>
         ${mediaAttachHtml()}
-        <textarea id="thread-content" name="content" rows="8" placeholder="Mention with @user@domain.com, @npub1…, or nostr:npub1…"></textarea>
+        <textarea id="thread-content" name="content" rows="8" placeholder="Type @ to mention someone"></textarea>
       </div>
       ${clientTagToggleHtml(includeClient)}
       <div class="form-actions">
@@ -51,7 +52,7 @@ export function replyFormHtml(): string {
       <div class="form-row">
         <label for="reply-content">Comment</label>
         ${mediaAttachHtml()}
-        <textarea id="reply-content" name="content" rows="6" required placeholder="Mention with @user@domain.com, @npub1…, or nostr:npub1…"></textarea>
+        <textarea id="reply-content" name="content" rows="6" required placeholder="Type @ to mention someone"></textarea>
       </div>
       ${clientTagToggleHtml(includeClient)}
       <div class="form-actions">
@@ -116,6 +117,11 @@ function bindClearButton(form: HTMLFormElement, opts?: { clearTitle?: boolean })
   });
 }
 
+function bindComposeTextarea(form: HTMLFormElement): void {
+  const textarea = form.querySelector<HTMLTextAreaElement>('[name="content"]');
+  if (textarea) bindMentionAutocomplete(textarea);
+}
+
 export function bindNewThreadForm(
   root: ParentNode,
   board: string,
@@ -128,6 +134,7 @@ export function bindNewThreadForm(
   bindClientTagToggle(form);
   bindMediaAttach(form, '[name="content"]', (msg, isError) => setFormStatus(form, msg, isError));
   bindClearButton(form);
+  bindComposeTextarea(form);
 
   form.querySelector('[data-action="cancel"]')?.addEventListener('click', () => {
     onCancel?.();
@@ -175,6 +182,7 @@ export function bindReplyForm(
   bindClientTagToggle(form);
   bindMediaAttach(form, '[name="content"]', (msg, isError) => setFormStatus(form, msg, isError));
   bindClearButton(form, { clearTitle: false });
+  bindComposeTextarea(form);
 
   form.addEventListener('submit', (e) => {
     e.preventDefault();

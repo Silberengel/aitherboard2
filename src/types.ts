@@ -8,6 +8,8 @@ export const KIND = {
   EMOJI_SET: 10030,
   EMOJI_PACK: 30030,
   HTTP_AUTH: 27235,
+  RELAY_LIST: 10002,
+  BLOCKED_RELAYS: 10006,
 } as const;
 
 export type SortMode = 'bump' | 'new';

@@ -1,0 +1,176 @@
+import { type Event, SimplePool } from 'nostr-tools';
+import { DEFAULT_RELAYS, KIND, loadSettings } from '../types';
+
+export interface RelayInfo {
+  url: string;
+  read: boolean;
+  write: boolean;
+}
+
+export interface RelayLists {
+  inbox: string[];
+  outbox: string[];
+}
+
+interface UserRelayPrefs {
+  pubkey: string;
+  inbox: string[];
+  outbox: string[];
+  blocked: Set<string>;
+}
+
+let cachedPrefs: UserRelayPrefs | null = null;
+
+export function normalizeRelayUrl(url: string): string {
+  let u = url.trim();
+  if (u.endsWith('/')) u = u.slice(0, -1);
+  return u;
+}
+
+export function dedupeRelays(relays: string[]): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const relay of relays) {
+    const url = normalizeRelayUrl(relay);
+    if (!url || seen.has(url)) continue;
+    seen.add(url);
+    out.push(url);
+  }
+  return out;
+}
+
+export function filterBlockedRelays(relays: string[], blocked: Set<string>): string[] {
+  if (blocked.size === 0) return relays;
+  const blockedNorm = new Set([...blocked].map(normalizeRelayUrl));
+  return relays.filter((r) => !blockedNorm.has(normalizeRelayUrl(r)));
+}
+
+export function parseRelayListEvent(event: Event): RelayLists {
+  const inbox: string[] = [];
+  const outbox: string[] = [];
+
+  for (const tag of event.tags) {
+    if (tag[0] !== 'r' || !tag[1]) continue;
+
+    const url = normalizeRelayUrl(tag[1]);
+    if (!url || url.startsWith('http://') || url.startsWith('https://')) continue;
+
+    const markers = tag.slice(2);
+    if (markers.length === 0) {
+      inbox.push(url);
+      outbox.push(url);
+      continue;
+    }
+
+    const hasRead = markers.includes('read');
+    const hasWrite = markers.includes('write');
+    const read = hasRead || (!hasRead && !hasWrite);
+    const write = hasWrite || (!hasRead && !hasWrite);
+
+    if (read) inbox.push(url);
+    if (write) outbox.push(url);
+  }
+
+  return { inbox: dedupeRelays(inbox), outbox: dedupeRelays(outbox) };
+}
+
+export function parseBlockedRelaysEvent(event: Event): string[] {
+  return dedupeRelays(
+    event.tags.filter((t) => t[0] === 'relay' && t[1]).map((t) => t[1]!),
+  );
+}
+
+function bootstrapRelays(): string[] {
+  const settings = loadSettings().relays;
+  return dedupeRelays(settings.length > 0 ? settings : [...DEFAULT_RELAYS]);
+}
+
+function latestEvent(events: Event[]): Event | null {
+  if (events.length === 0) return null;
+  return events.reduce((a, b) => (a.created_at >= b.created_at ? a : b));
+}
+
+async function fetchKindEvents(
+  pubkey: string,
+  kind: number,
+  relays: string[],
+): Promise<Event | null> {
+  const pool = new SimplePool();
+  try {
+    const events = await pool.querySync(relays, { kinds: [kind], authors: [pubkey], limit: 3 });
+    return latestEvent(events);
+  } finally {
+    pool.close(relays);
+  }
+}
+
+export async function fetchRelayLists(pubkey: string, relays = bootstrapRelays()): Promise<RelayLists> {
+  const event = await fetchKindEvents(pubkey, KIND.RELAY_LIST, relays);
+  if (!event) return { inbox: [], outbox: [] };
+  return parseRelayListEvent(event);
+}
+
+export async function fetchBlockedRelays(pubkey: string, relays = bootstrapRelays()): Promise<string[]> {
+  const event = await fetchKindEvents(pubkey, KIND.BLOCKED_RELAYS, relays);
+  if (!event) return [];
+  return parseBlockedRelaysEvent(event);
+}
+
+export function clearUserRelayPrefs(): void {
+  cachedPrefs = null;
+}
+
+export async function ensureUserRelayPrefs(): Promise<UserRelayPrefs | null> {
+  if (!window.nostr?.getPublicKey) return null;
+
+  try {
+    const pubkey = await window.nostr.getPublicKey();
+    if (cachedPrefs?.pubkey === pubkey) return cachedPrefs;
+
+    const relays = bootstrapRelays();
+    const [lists, blocked] = await Promise.all([
+      fetchRelayLists(pubkey, relays),
+      fetchBlockedRelays(pubkey, relays),
+    ]);
+
+    cachedPrefs = {
+      pubkey,
+      inbox: lists.inbox,
+      outbox: lists.outbox,
+      blocked: new Set(blocked.map(normalizeRelayUrl)),
+    };
+    return cachedPrefs;
+  } catch {
+    return null;
+  }
+}
+
+export async function getReadRelays(): Promise<string[]> {
+  const base = bootstrapRelays();
+  const prefs = await ensureUserRelayPrefs();
+
+  let relays = base;
+  if (prefs?.inbox.length) relays = [...relays, ...prefs.inbox];
+
+  relays = dedupeRelays(relays);
+  if (prefs) relays = filterBlockedRelays(relays, prefs.blocked);
+  return relays;
+}
+
+export async function getWriteRelays(extraInboxes: string[] = []): Promise<string[]> {
+  const base = bootstrapRelays();
+  const prefs = await ensureUserRelayPrefs();
+
+  let relays = base;
+  if (prefs?.outbox.length) relays = [...relays, ...prefs.outbox];
+  if (extraInboxes.length) relays = [...relays, ...extraInboxes];
+
+  relays = dedupeRelays(relays);
+  if (prefs) relays = filterBlockedRelays(relays, prefs.blocked);
+  return relays;
+}
+
+export async function fetchRecipientInbox(pubkey: string): Promise<string[]> {
+  const { inbox } = await fetchRelayLists(pubkey, bootstrapRelays());
+  return inbox;
+}

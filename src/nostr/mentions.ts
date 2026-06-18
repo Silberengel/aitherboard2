@@ -2,7 +2,7 @@ import { nip19, nip05 } from 'nostr-tools';
 import type { Event } from 'nostr-tools';
 import { eventCache } from '../cache/event-cache';
 import { KIND } from '../types';
-import { displayNameFromProfile, nip05FromProfile } from './profiles';
+import { mentionLabelFromProfile, nip05FromProfile } from './profiles';
 import { nostr } from './client';
 
 const BECH32_ID = '(npub1[a-z0-9]+|nprofile1[a-z0-9]+)';
@@ -157,21 +157,20 @@ async function labelForMention(
   profiles: Map<string, Event>,
 ): Promise<string> {
   if (displayNameCache.has(pubkey)) {
-    return `@${displayNameCache.get(pubkey)!}`;
+    return displayNameCache.get(pubkey)!;
   }
 
   const profile = profiles.get(pubkey);
-  const name = displayNameFromProfile(profile, pubkey);
-  displayNameCache.set(pubkey, name);
+  const label = mentionLabelFromProfile(profile, pubkey);
+  displayNameCache.set(pubkey, label);
 
   if (token.kind === 'handle') {
-    const nip05 = nip05FromProfile(profile);
-    if (nip05) return `@${nip05.split('@')[0]}`;
+    const nip05Id = nip05FromProfile(profile);
+    if (nip05Id) return `@${nip05Id.split('@')[0]}`;
     return token.text.startsWith('@') ? token.text : `@${token.value}`;
   }
 
-  if (name !== `${pubkey.slice(0, 8)}…`) return `@${name}`;
-  return `@${nip19.npubEncode(pubkey).slice(0, 12)}…`;
+  return label;
 }
 
 export async function resolveMentions(content: string): Promise<MentionMatch[]> {

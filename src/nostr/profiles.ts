@@ -1,4 +1,5 @@
 import type { Event } from 'nostr-tools';
+import { nip19 } from 'nostr-tools';
 
 export interface ProfileMeta {
   name?: string;
@@ -29,4 +30,20 @@ export function displayNameFromProfile(profile: Event | undefined, pubkey: strin
 export function nip05FromProfile(profile: Event | undefined): string | undefined {
   const meta = parseProfile(profile);
   return meta?.nip05?.trim() || undefined;
+}
+
+export function shortNpub(pubkey: string): string {
+  try {
+    return `${nip19.npubEncode(pubkey).slice(0, 12)}…`;
+  } catch {
+    return `${pubkey.slice(0, 8)}…`;
+  }
+}
+
+/** Label shown for a resolved mention in post content. */
+export function mentionLabelFromProfile(profile: Event | undefined, pubkey: string): string {
+  const meta = parseProfile(profile);
+  if (meta?.display_name?.trim()) return `@${meta.display_name.trim()}`;
+  if (meta?.name?.trim()) return `@${meta.name.trim()}`;
+  return `@${shortNpub(pubkey)}`;
 }

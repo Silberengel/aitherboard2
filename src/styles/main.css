@@ -296,6 +296,58 @@ th {
   margin-bottom: 8px;
 }
 
+.mention-field {
+  position: relative;
+}
+
+.mention-suggestions {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 100%;
+  z-index: 20;
+  margin-top: 2px;
+  background: #fff;
+  border: 1px solid #b7c5d9;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.12);
+  max-height: 220px;
+  overflow-y: auto;
+}
+
+.mention-suggestion {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 1px;
+  width: 100%;
+  padding: 6px 8px;
+  border: none;
+  background: #fff;
+  text-align: left;
+  font: inherit;
+  cursor: pointer;
+}
+
+.mention-suggestion:hover,
+.mention-suggestion.active {
+  background: #eaf4ff;
+}
+
+.mention-suggestion.empty {
+  color: #707070;
+  cursor: default;
+}
+
+.mention-suggestion-label {
+  color: #117743;
+  font-weight: bold;
+}
+
+.mention-suggestion-detail {
+  color: #707070;
+  font-size: 0.85em;
+}
+
 .form-row label {
   display: block;
   font-weight: bold;

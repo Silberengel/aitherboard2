@@ -5,6 +5,7 @@ import {
   nip19,
 } from 'nostr-tools';
 import { displayNameFromProfile } from './profiles';
+import { getReadRelays } from './relays';
 import { eventCache } from '../cache/event-cache';
 import { KIND, loadSettings, type ThreadStats } from '../types';
 
@@ -35,15 +36,20 @@ class NostrClient {
     return events;
   }
 
-  private async fetchFromRelays(filters: Filter[]): Promise<Event[]> {
+  private async queryRelays(filters: Filter[]): Promise<Event[]> {
+    const relays = await getReadRelays();
     const batches = await Promise.all(
-      filters.map((filter) => this.pool.querySync(this.relays, filter)),
+      filters.map((filter) => this.pool.querySync(relays, filter)),
     );
     const byId = new Map<string, Event>();
     for (const batch of batches) {
       for (const event of batch) byId.set(event.id, event);
     }
     return [...byId.values()];
+  }
+
+  private async fetchFromRelays(filters: Filter[]): Promise<Event[]> {
+    return this.queryRelays(filters);
   }
 
   async fetchThread(threadId: string): Promise<Event | null> {
@@ -148,7 +154,7 @@ class NostrClient {
   }
 
   close(): void {
-    this.pool.close(this.relays);
+    this.pool.close(loadSettings().relays);
   }
 }
 

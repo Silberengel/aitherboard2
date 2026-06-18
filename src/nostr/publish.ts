@@ -1,19 +1,15 @@
 import type { Event, EventTemplate } from 'nostr-tools';
 import { mentionTags, extractMentionPubkeys } from './mentions';
 import { signEvent } from './nip98';
-import { CLIENT_TAG, KIND, loadSettings } from '../types';
+import { fetchRecipientInbox, getWriteRelays } from './relays';
+import { CLIENT_TAG, KIND } from '../types';
 
-declare global {
-  interface Window {
-    nostr?: {
-      getPublicKey(): Promise<string>;
-      signEvent(event: EventTemplate): Promise<Event>;
-    };
+async function publishEvent(event: Event, extraInboxes: string[] = []): Promise<void> {
+  const relays = await getWriteRelays(extraInboxes);
+  if (relays.length === 0) {
+    throw new Error('No relays available for publishing');
   }
-}
 
-async function publishEvent(event: Event): Promise<void> {
-  const relays = loadSettings().relays;
   const { SimplePool } = await import('nostr-tools');
   const pool = new SimplePool();
   try {
@@ -27,9 +23,10 @@ function clientTags(includeClientTag: boolean): string[][] {
   return includeClientTag ? [['client', CLIENT_TAG]] : [];
 }
 
-function contentMentionTags(content: string): Promise<string[][]> {
-  const relayHint = loadSettings().relays[0] ?? '';
-  return extractMentionPubkeys(content).then((pubkeys) => mentionTags(pubkeys, relayHint));
+async function contentMentionTags(content: string): Promise<string[][]> {
+  const relayHint = (await getWriteRelays())[0] ?? '';
+  const pubkeys = await extractMentionPubkeys(content);
+  return mentionTags(pubkeys, relayHint);
 }
 
 export async function publishThread(opts: {
@@ -59,7 +56,8 @@ export async function publishComment(opts: {
   content: string;
   includeClientTag?: boolean;
 }): Promise<Event> {
-  const relays = loadSettings().relays;
+  const recipientInbox = await fetchRecipientInbox(opts.thread.pubkey);
+  const relays = await getWriteRelays(recipientInbox);
   const relayHint = relays[0] ?? '';
 
   const template: EventTemplate = {
@@ -75,6 +73,6 @@ export async function publishComment(opts: {
     content: opts.content,
   };
   const signed = await signEvent(template);
-  await publishEvent(signed);
+  await publishEvent(signed, recipientInbox);
   return signed;
 }
