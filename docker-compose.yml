@@ -1,0 +1,7 @@
+services:
+  aitherboard:
+    image: silberengel/aitherboard:${AITHERBOARD_VERSION:?set AITHERBOARD_VERSION}
+    container_name: aitherboard
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:1111:80"
