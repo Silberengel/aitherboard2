@@ -25,6 +25,8 @@ let cachedPrefs: UserRelayPrefs | null = null;
 export function normalizeRelayUrl(url: string): string {
   let u = url.trim();
   if (u.endsWith('/')) u = u.slice(0, -1);
+  // Common bad inbox URLs seen in the wild
+  u = u.replace(/^wss:\/\/nostr\.sovbit\.host$/i, 'wss://relay.sovbit.host');
   return u;
 }
 

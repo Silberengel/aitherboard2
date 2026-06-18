@@ -273,10 +273,72 @@ th {
   padding: 8px;
   background: #f6f6f6;
   border: 1px solid #d9d9d9;
+  display: grid;
+  grid-template-columns: auto 1fr;
+  column-gap: 10px;
+  align-items: start;
 }
 
 .post.op {
   background: #fff;
+}
+
+.post-head {
+  display: contents;
+}
+
+.post-votes {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  flex-shrink: 0;
+  gap: 1px;
+  padding-top: 1px;
+  grid-column: 1;
+  grid-row: 1 / -1;
+}
+
+.vote-btn {
+  border: 1px solid #b7c5d9;
+  background: #d6daf0;
+  color: #34345c;
+  font-size: 0.75rem;
+  line-height: 1;
+  padding: 1px 5px;
+  cursor: pointer;
+}
+
+.vote-btn:hover:not(:disabled) {
+  background: #c9cde8;
+}
+
+.vote-btn:disabled {
+  opacity: 0.55;
+  cursor: wait;
+}
+
+.vote-btn.active.vote-up {
+  background: #b7d4b7;
+  border-color: #6a9a6a;
+  color: #1a4a1a;
+}
+
+.vote-btn.active.vote-down {
+  background: #e8b7b7;
+  border-color: #9a6a6a;
+  color: #4a1a1a;
+}
+
+.vote-counts {
+  font-size: 0.75rem;
+  font-weight: bold;
+  line-height: 1.2;
+  color: #34345c;
+}
+
+.vote-sep {
+  margin: 0 1px;
+  color: #888;
 }
 
 .post-meta {
@@ -285,6 +347,7 @@ th {
   gap: 8px;
   margin-bottom: 4px;
   font-size: 0.92rem;
+  grid-column: 2;
 }
 
 .post-meta .name {
@@ -312,10 +375,12 @@ th {
 .post-title {
   margin: 4px 0 8px;
   font-size: 1.1rem;
+  grid-column: 2;
 }
 
 .post-body {
   word-break: break-word;
+  grid-column: 2;
 }
 
 .post-body :first-child {

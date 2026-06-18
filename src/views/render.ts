@@ -7,6 +7,8 @@ import { getCommentParentId } from '../nostr/comments';
 import { nostr } from '../nostr/client';
 import { jumbleUserUrl } from '../nostr/jumble-links';
 import { nip05FromProfile } from '../nostr/profiles';
+import { getActivePubkey } from '../nostr/session-identity';
+import { indexReactionsByTarget } from '../nostr/votes';
 import { navigate } from '../router';
 import { escapeHtml, formatTime, shortId, truncate } from '../types';
 import {
@@ -17,6 +19,7 @@ import {
   type ReplyTarget,
 } from './forms';
 import { bindThreadInteractions } from './thread-ui';
+import { bindVoteButtons, tallyForPost, voteButtonsHtml } from './vote-ui';
 
 export async function renderHome(root: HTMLElement): Promise<void> {
   root.innerHTML = `
@@ -137,13 +140,17 @@ function renderPostHeader(
   event: Event,
   profiles: Map<string, Event>,
   parentId: string | null,
+  votesHtml: string,
 ): string {
   return `
-    <div class="post-meta">
-      ${authorBadgeHtml(profiles.get(event.pubkey), event.pubkey)}
-      <span class="mono">${formatTime(event.created_at)}</span>
-      ${postIdButton(event.id)}
-      ${parentId ? parentRefHtml(parentId) : ''}
+    <div class="post-head">
+      ${votesHtml}
+      <div class="post-meta">
+        ${authorBadgeHtml(profiles.get(event.pubkey), event.pubkey)}
+        <span class="mono">${formatTime(event.created_at)}</span>
+        ${postIdButton(event.id)}
+        ${parentId ? parentRefHtml(parentId) : ''}
+      </div>
     </div>
   `;
 }
@@ -153,13 +160,21 @@ function renderCommentsFlatHtml(
   threadId: string,
   profiles: Map<string, Event>,
   bodies: Map<string, string>,
+  reactionsByTarget: Map<string, Event[]>,
+  postIdSet: Set<string>,
+  viewerPubkey: string,
 ): string {
   const sorted = [...comments].sort((a, b) => a.created_at - b.created_at);
   return sorted
     .map(
       (c) => `
         <article class="post reply" id="post-${escapeHtml(c.id)}">
-          ${renderPostHeader(c, profiles, getCommentParentId(c, threadId))}
+          ${renderPostHeader(
+            c,
+            profiles,
+            getCommentParentId(c, threadId),
+            voteButtonsHtml(c.id, tallyForPost(reactionsByTarget, c.id, postIdSet, viewerPubkey)),
+          )}
           <div class="post-body">${bodies.get(c.id) ?? ''}</div>
         </article>
       `,
@@ -314,6 +329,12 @@ export async function renderThread(root: HTMLElement, id: string): Promise<void>
 
     const board = thread.tags.find((t) => t[0] === 't' && t[1])?.[1] ?? 'b';
     const comments = await nostr.fetchComments(id);
+    const postIds = [thread.id, ...comments.map((c) => c.id)];
+    const postIdSet = new Set(postIds);
+    const reactions = await nostr.fetchReactionsForEvents(postIds);
+    const reactionsByTarget = indexReactionsByTarget(reactions, postIdSet);
+    const viewerPubkey = getActivePubkey();
+
     const pubkeys = [thread.pubkey, ...comments.map((c) => c.pubkey)];
     const profiles = await nostr.fetchProfiles(pubkeys);
 
@@ -346,7 +367,15 @@ export async function renderThread(root: HTMLElement, id: string): Promise<void>
 
     main.innerHTML = `
       <article class="post op" id="post-${escapeHtml(thread.id)}">
-        ${renderPostHeader(thread, profiles, null)}
+        ${renderPostHeader(
+          thread,
+          profiles,
+          null,
+          voteButtonsHtml(
+            thread.id,
+            tallyForPost(reactionsByTarget, thread.id, postIdSet, viewerPubkey),
+          ),
+        )}
         <h2 class="post-title">${escapeHtml(threadTitle(thread))}</h2>
         <div class="post-body">${bodies.get(thread.id) ?? ''}</div>
       </article>
@@ -356,9 +385,13 @@ export async function renderThread(root: HTMLElement, id: string): Promise<void>
           <span>${comments.length} ${comments.length === 1 ? 'reply' : 'replies'}</span>
         </div>
         ${replyFormHtml()}
-        ${renderCommentsFlatHtml(comments, id, profiles, bodies)}
+        ${renderCommentsFlatHtml(comments, id, profiles, bodies, reactionsByTarget, postIdSet, viewerPubkey)}
       </section>
     `;
+
+    const voteTargets = new Map<string, Event>([[thread.id, thread]]);
+    for (const comment of comments) voteTargets.set(comment.id, comment);
+    bindVoteButtons(main, voteTargets, reactionsByTarget, postIdSet);
 
     bindReplyForm(main, thread, replyTargets, () => {
       navigate({ page: 'thread', id });

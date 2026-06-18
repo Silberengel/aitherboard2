@@ -10,6 +10,9 @@ import { getReadRelays } from './relays';
 import { ensureMuteList, filterMutedEvents } from './mute-list';
 import { eventCache } from '../cache/event-cache';
 import { KIND, loadSettings, type ThreadStats } from '../types';
+import { reactionTargetId } from './votes';
+
+const RELAY_QUERY_MS = 6000;
 
 class NostrClient {
   private pool = new SimplePool();
@@ -43,7 +46,9 @@ class NostrClient {
   private async queryRelays(filters: Filter[]): Promise<Event[]> {
     const relays = await getReadRelays();
     const batches = await Promise.all(
-      filters.map((filter) => this.pool.querySync(relays, filter)),
+      filters.map((filter) =>
+        this.pool.querySync(relays, filter, { maxWait: RELAY_QUERY_MS }),
+      ),
     );
     const byId = new Map<string, Event>();
     for (const batch of batches) {
@@ -114,7 +119,44 @@ class NostrClient {
 
     const byId = new Map<string, Event>();
     for (const e of [...cached, ...fresh]) byId.set(e.id, e);
-    const merged = [...byId.values()].sort((a, b) => a.created_at - b.created_at);
+   
+
+ const merged = [...byId.values()].sort((a, b) => a.created_at - b.created_at);
+    return this.applyMuteFilter(merged);
+  }
+
+  /** Batch-fetch kind 7 vote reactions for thread posts and replies. */
+  async fetchReactionsForEvents(eventIds: string[]): Promise<Event[]> {
+    await eventCache.whenReady();
+
+    const ids = [...new Set(eventIds)].slice(0, 100);
+    if (ids.length === 0) return [];
+
+    const idSet = new Set(ids);
+    const byId = new Map<string, Event>();
+
+    for (const r of eventCache.getByKind(KIND.REACTION)) {
+      if (reactionTargetId(r, idSet)) byId.set(r.id, r);
+    }
+
+    const chunkSize = 5;
+    for (let i = 0; i < ids.length; i += chunkSize) {
+      const chunk = ids.slice(i, i + chunkSize);
+      await Promise.all(
+        chunk.map(async (targetId) => {
+          const batch = await this.fetchFromRelays([
+            { kinds: [KIND.REACTION], '#e': [targetId], limit: 200 },
+            { kinds: [KIND.REACTION], '#E': [targetId], limit: 200 },
+          ]);
+          for (const r of batch) {
+            if (reactionTargetId(r, idSet) === targetId) byId.set(r.id, r);
+          }
+        }),
+      );
+    }
+
+    const merged = [...byId.values()];
+    eventCache.putMany(merged);
     return this.applyMuteFilter(merged);
   }
 

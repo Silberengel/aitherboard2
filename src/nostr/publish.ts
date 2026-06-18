@@ -2,6 +2,8 @@ import type { Event, EventTemplate } from 'nostr-tools';
 import { mentionTags, extractMentionPubkeys } from './mentions';
 import { signEvent } from './nip98';
 import { fetchRecipientInbox, getWriteRelays } from './relays';
+import { eventCache } from '../cache/event-cache';
+import type { VoteContent } from './votes';
 import { CLIENT_TAG, KIND } from '../types';
 
 async function publishEvent(event: Event, extraInboxes: string[] = []): Promise<void> {
@@ -91,5 +93,36 @@ export async function publishComment(opts: {
   };
   const signed = await signEvent(template);
   await publishEvent(signed, extraInboxes);
+  return signed;
+}
+
+export async function publishVote(target: Event, vote: VoteContent): Promise<Event> {
+  const relays = await getWriteRelays();
+  const relayHint = relays[0] ?? '';
+
+  const template: EventTemplate = {
+    kind: KIND.REACTION,
+    created_at: Math.floor(Date.now() / 1000),
+    tags: [['e', target.id, relayHint, target.pubkey]],
+    content: vote,
+  };
+
+  const signed = await signEvent(template);
+  await publishEvent(signed);
+  eventCache.put(signed);
+  return signed;
+}
+
+export async function publishEventDeletion(deletedEventId: string): Promise<Event> {
+  const template: EventTemplate = {
+    kind: KIND.EVENT_DELETION,
+    created_at: Math.floor(Date.now() / 1000),
+    tags: [['e', deletedEventId]],
+    content: '',
+  };
+
+  const signed = await signEvent(template);
+  await publishEvent(signed);
+  eventCache.delete(deletedEventId);
   return signed;
 }
