@@ -1,4 +1,5 @@
 import type { Event } from 'nostr-tools';
+import { filterBoards, type BoardEntry } from '../board-search';
 import { eventCache } from '../cache/event-cache';
 import { renderPostBodies } from '../content/render';
 import { buildEmojiLookup } from '../nostr/emoji';
@@ -20,8 +21,23 @@ import { bindThreadInteractions } from './thread-ui';
 export async function renderHome(root: HTMLElement): Promise<void> {
   root.innerHTML = `
     <header class="site-header">
-      <h1><a href="#/">aitherboard</a></h1>
-      <p class="tagline">decentralized imageboard · nostr kind 11</p>
+      <div class="site-header-top">
+        <div class="site-header-brand">
+          <h1><a href="#/">aitherboard</a></h1>
+          <p class="tagline">decentralized imageboard · nostr kind 11</p>
+        </div>
+        <div class="board-search">
+          <label class="sr-only" for="board-search-input">Filter boards</label>
+          <input
+            type="search"
+            id="board-search-input"
+            class="board-search-input"
+            placeholder="Filter boards… AND OR ! *"
+            autocomplete="off"
+            spellcheck="false"
+          />
+        </div>
+      </div>
     </header>
     <main>
       <section class="panel">
@@ -32,6 +48,7 @@ export async function renderHome(root: HTMLElement): Promise<void> {
   `;
 
   const panel = root.querySelector('.panel')!;
+  const searchInput = root.querySelector<HTMLInputElement>('#board-search-input')!;
 
   try {
     const boards = await nostr.discoverBoards();
@@ -39,25 +56,44 @@ export async function renderHome(root: HTMLElement): Promise<void> {
 
     const defaultBoards = ['b', 'nostr', 'g', 'tech'];
     const allBoards = [...new Set([...defaultBoards, ...boards])];
+    const boardEntries: BoardEntry[] = allBoards.map((tag) => ({
+      tag,
+      description: boardDescription(tag),
+    }));
 
-    panel.innerHTML = `
-      <h2>Boards</h2>
-      <table class="board-list">
-        <thead><tr><th>Board</th><th>Description</th></tr></thead>
-        <tbody>
-          ${allBoards
-            .map(
-              (tag) => `
+    function renderBoardTable(query: string): void {
+      const filtered = filterBoards(boardEntries, query);
+      panel.innerHTML = `
+        <h2>Boards${query.trim() ? ` <span class="muted board-count">(${filtered.length})</span>` : ''}</h2>
+        ${
+          filtered.length === 0
+            ? '<p class="muted">No boards match that filter.</p>'
+            : `
+        <table class="board-list">
+          <thead><tr><th>Board</th><th>Description</th></tr></thead>
+          <tbody>
+            ${filtered
+              .map(
+                (entry) => `
             <tr>
-              <td><a href="#/board/${encodeURIComponent(tag)}">/${escapeHtml(tag)}/</a></td>
-              <td class="muted">${boardDescription(tag)}</td>
+              <td><a href="#/board/${encodeURIComponent(entry.tag)}">/${escapeHtml(entry.tag)}/</a></td>
+              <td class="muted">${escapeHtml(entry.description)}</td>
             </tr>
           `,
-            )
-            .join('')}
-        </tbody>
-      </table>
-    `;
+              )
+              .join('')}
+          </tbody>
+        </table>
+      `
+        }
+      `;
+    }
+
+    searchInput.addEventListener('input', () => {
+      renderBoardTable(searchInput.value);
+    });
+
+    renderBoardTable('');
   } catch (err) {
     panel.innerHTML = `<h2>Boards</h2><p class="error">Failed to load: ${escapeHtml(String(err))}</p>`;
   }
