@@ -43,10 +43,16 @@ function chunkIds(ids: string[], size: number): string[][] {
 /** Threads recently shown in lists — survives until eventCache is consulted. */
 const recentThreads = new Map<string, Event>();
 
+type CommentStreamInflight = {
+  promise: Promise<Event[]>;
+  listeners: Set<(event: Event) => void>;
+  emitted: Map<string, Event>;
+};
+
 class NostrClient {
   private pool = new SimplePool();
   private inflightQueries = new Map<string, Promise<Event[]>>();
-  private inflightCommentStreams = new Map<string, Promise<Event[]>>();
+  private inflightCommentStreams = new Map<string, CommentStreamInflight>();
   private muteListCache: MuteList | null = null;
   private muteInFlight: Promise<MuteList> | null = null;
   private profileCoalesceKeys = new Set<string>();
@@ -370,13 +376,29 @@ class NostrClient {
     if (ids.length === 0) return [];
 
     const key = ids.slice().sort().join(',');
-    const inflight = this.inflightCommentStreams.get(key);
-    if (inflight) return inflight;
+    const existing = this.inflightCommentStreams.get(key);
+    if (existing) {
+      if (onEvent) {
+        for (const event of existing.emitted.values()) onEvent(event);
+        existing.listeners.add(onEvent);
+      }
+      return existing.promise;
+    }
 
-    const work = this.doStreamCommentsForThreads(ids, onEvent, opts);
-    this.inflightCommentStreams.set(key, work);
+    const listeners = new Set<(event: Event) => void>();
+    if (onEvent) listeners.add(onEvent);
+    const emitted = new Map<string, Event>();
+
+    const notify = (event: Event): void => {
+      if (emitted.has(event.id)) return;
+      emitted.set(event.id, event);
+      for (const fn of listeners) fn(event);
+    };
+
+    const promise = this.doStreamCommentsForThreads(ids, notify, opts);
+    this.inflightCommentStreams.set(key, { promise, listeners, emitted });
     try {
-      return await work;
+      return await promise;
     } finally {
       this.inflightCommentStreams.delete(key);
     }

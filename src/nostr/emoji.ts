@@ -49,11 +49,12 @@ function indexPubkeyEmojis(events: Event[]): void {
   }
 }
 
-function ensurePubkeyEmojisLoaded(pubkeys: string[]): void {
-  const missing = pubkeys.filter((pk) => !pubkeyCache.has(pk));
-  if (missing.length === 0) return;
-
-  for (const pk of missing) pendingPubkeys.add(pk);
+function ensurePubkeyEmojisLoaded(pubkeys: string[]): Promise<void> {
+  const needsLoad = pubkeys.some((pk) => !pubkeyCache.has(pk));
+  for (const pk of pubkeys) {
+    if (!pubkeyCache.has(pk)) pendingPubkeys.add(pk);
+  }
+  if (!needsLoad && pendingPubkeys.size === 0) return Promise.resolve();
 
   if (!pubkeyBatchLoad) {
     pubkeyBatchLoad = (async () => {
@@ -92,6 +93,8 @@ function ensurePubkeyEmojisLoaded(pubkeys: string[]): void {
       pubkeyBatchLoad = null;
     });
   }
+
+  return pubkeyBatchLoad;
 }
 
 function loadGlobalEmojis(): Promise<Map<string, string>> {
@@ -142,7 +145,7 @@ function globalFromCache(): Map<string, string> {
   return new Map();
 }
 
-/** Synchronous resolver from cache — never blocks on relays. */
+/** Synchronous resolver — reads live cache; kicks off background loads without blocking. */
 export function getEmojiResolver(events: Event[]): EmojiResolver {
   const inline = new Map<string, string>();
   const pubkeys = [...new Set(events.map((e) => e.pubkey))];
@@ -153,21 +156,17 @@ export function getEmojiResolver(events: Event[]): EmojiResolver {
     }
   }
 
-  const global = globalFromCache();
-  ensurePubkeyEmojisLoaded(pubkeys);
-
-  const byPubkey = new Map<string, Map<string, string>>();
-  for (const pk of pubkeys) {
-    byPubkey.set(pk, pubkeyCache.get(pk) ?? new Map());
-  }
+  void globalFromCache();
+  void ensurePubkeyEmojisLoaded(pubkeys);
 
   return {
     resolve(shortcode: string, authorPubkey?: string): string | null {
       if (inline.has(shortcode)) return inline.get(shortcode)!;
       if (authorPubkey) {
-        const author = byPubkey.get(authorPubkey);
+        const author = pubkeyCache.get(authorPubkey);
         if (author?.has(shortcode)) return author.get(shortcode)!;
       }
+      const global = globalCache ?? globalFromCache();
       if (global.has(shortcode)) return global.get(shortcode)!;
       return null;
     },
@@ -175,5 +174,7 @@ export function getEmojiResolver(events: Event[]): EmojiResolver {
 }
 
 export async function buildEmojiLookup(events: Event[]): Promise<EmojiResolver> {
+  const pubkeys = [...new Set(events.map((e) => e.pubkey))];
+  await Promise.all([loadGlobalEmojis(), ensurePubkeyEmojisLoaded(pubkeys)]);
   return getEmojiResolver(events);
 }

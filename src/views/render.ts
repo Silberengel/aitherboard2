@@ -3,7 +3,7 @@ import { filterBoards, type BoardEntry } from '../nostr/board-search';
 import { eventCache } from '../cache/event-cache';
 import { bindUnreadDismissals, isUnread, markAllRead, syncMarkAllReadButton } from '../cache/read-state';
 import { renderPostBodies, renderPostBodyPreview } from '../content/render';
-import { getEmojiResolver } from '../nostr/emoji';
+import { buildEmojiLookup } from '../nostr/emoji';
 import { getCommentParentId } from '../nostr/comments';
 import { nostr } from '../nostr/client';
 import { RELAY_QUERY_TIMEOUT_MS } from '../nostr/relay-stream';
@@ -731,7 +731,7 @@ export async function renderThread(root: HTMLElement, id: string, scrollToPostId
       );
       if (needBodies.length > 0) {
         for (const c of needBodies) bodiesPending.add(c.id);
-        const emoji = getEmojiResolver(needBodies);
+        const emoji = await buildEmojiLookup(needBodies);
         const rendered = await renderPostBodies(needBodies, emoji, { cacheOnlyMentions: true });
         if (gen !== threadRenderGen) return;
         for (const c of needBodies) {
@@ -769,10 +769,12 @@ export async function renderThread(root: HTMLElement, id: string, scrollToPostId
     async function loadThreadOp(): Promise<void> {
       const pubkeys = [...new Set([threadEvent.pubkey, ...comments.map((c) => c.pubkey)])];
       const missing = pubkeys.filter((pk) => !profiles.has(pk));
-      const threadEmoji = getEmojiResolver([threadEvent]);
       const [threadProfiles, threadBodies] = await Promise.all([
         missing.length > 0 ? nostr.fetchProfiles(missing) : Promise.resolve(new Map<string, Event>()),
-        renderPostBodies([threadEvent], threadEmoji, { cacheOnlyMentions: true }),
+        (async () => {
+          const emoji = await buildEmojiLookup([threadEvent]);
+          return renderPostBodies([threadEvent], emoji, { cacheOnlyMentions: true });
+        })(),
       ]);
       if (gen !== threadRenderGen) return;
 
