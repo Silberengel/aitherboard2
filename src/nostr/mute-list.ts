@@ -2,6 +2,7 @@ import type { Event } from 'nostr-tools';
 import { SimplePool } from 'nostr-tools';
 import { DEFAULT_RELAYS, KIND, loadSettings } from '../types';
 import { dedupeRelays } from './relays';
+import { RELAY_QUERY_TIMEOUT_MS, syncRelayQuery } from './relay-stream';
 import { relayQueryQueue } from './relay-queue';
 import { getActivePubkey, resolveSigningIdentity, usesExtensionIdentity } from './session-identity';
 
@@ -57,14 +58,14 @@ async function fetchMuteListEvent(pubkey: string): Promise<Event | null> {
   const pool = new SimplePool();
   try {
     const events = await relayQueryQueue.run(() =>
-      pool.querySync(
-        relays,
+      syncRelayQuery(
+        pool,
         {
           kinds: [KIND.MUTE_LIST],
           authors: [pubkey],
           limit: 3,
         },
-        { maxWait: 10_000 },
+        { relays, timeoutMs: RELAY_QUERY_TIMEOUT_MS, label: 'mute-list' },
       ),
     );
     if (events.length === 0) return null;

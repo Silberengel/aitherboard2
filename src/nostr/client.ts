@@ -10,7 +10,7 @@ import { ensureMuteList, filterMutedEvents, type MuteList } from './mute-list';
 import { boardTagVariants, eventHasBoardTag, queryCacheForFilter, queryCachedCommentsForTargets } from './filter-match';
 import { relayQueryQueue } from './relay-queue';
 import { getReadRelays } from './relays';
-import { queryDeadline, RELAY_QUERY_TIMEOUT_MS, streamRelayQuery } from './relay-stream';
+import { queryDeadline, streamRelayQuery, syncRelayQuery } from './relay-stream';
 import { eventCache } from '../cache/event-cache';
 import { KIND, loadSettings, normalizeBoardTag, type ThreadStats } from '../types';
 import { normalizeVoteContent, reactionTargetId } from './votes';
@@ -129,7 +129,7 @@ class NostrClient {
     const work = (async () => {
       const relays = await getReadRelays();
       return relayQueryQueue.run(() =>
-        this.pool.querySync(relays, filter, { maxWait: RELAY_QUERY_TIMEOUT_MS }),
+        syncRelayQuery(this.pool, filter, { relays, label: 'querySingleFilter' }),
       );
     })();
 
@@ -277,7 +277,7 @@ class NostrClient {
           eventCache.put(event);
           emit(event);
         },
-        { timeoutMs: deadline.remaining() },
+        { timeoutMs: deadline.remaining(), label: 'board-threads' },
       );
     }
 
@@ -335,7 +335,7 @@ class NostrClient {
           eventCache.put(event);
           emit(event);
         },
-        { timeoutMs: deadline.remaining() },
+        { timeoutMs: deadline.remaining(), label: 'comments' },
       );
     }
 
@@ -517,7 +517,7 @@ class NostrClient {
         (event) => {
           addThread(event);
         },
-        { timeoutMs: deadline.remaining() },
+        { timeoutMs: deadline.remaining(), label: 'discover-boards' },
       );
     }
 

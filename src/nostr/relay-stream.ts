@@ -1,4 +1,9 @@
 import type { Event, Filter, SimplePool } from 'nostr-tools';
+import {
+  logRelayRead,
+  summarizeEvents,
+  summarizeFilter,
+} from '../log/io-log';
 import { relayQueryQueue } from './relay-queue';
 import { getReadRelays } from './relays';
 
@@ -16,6 +21,41 @@ export function queryDeadline(timeoutMs = RELAY_QUERY_TIMEOUT_MS): {
   };
 }
 
+/** Batch read from relays (querySync). Caller should wrap in relayQueryQueue when needed. */
+export async function syncRelayQuery(
+  pool: SimplePool,
+  filter: Filter,
+  opts?: {
+    relays?: string[];
+    timeoutMs?: number;
+    label?: string;
+  },
+): Promise<Event[]> {
+  const timeoutMs = opts?.timeoutMs ?? RELAY_QUERY_TIMEOUT_MS;
+  const relays = opts?.relays ?? (await getReadRelays());
+  const filterSummary = summarizeFilter(filter);
+  const started = Date.now();
+
+  logRelayRead('querySync start', {
+    label: opts?.label,
+    filter: filterSummary,
+    relays: relays.length,
+    timeoutMs,
+  });
+
+  const events = await pool.querySync(relays, filter, { maxWait: timeoutMs });
+
+  logRelayRead('querySync done', {
+    label: opts?.label,
+    filter: filterSummary,
+    relays: relays.length,
+    result: summarizeEvents(events),
+    ms: Date.now() - started,
+  });
+
+  return events;
+}
+
 export async function streamRelayQuery(
   pool: SimplePool,
   filter: Filter,
@@ -24,20 +64,43 @@ export async function streamRelayQuery(
     relays?: string[];
     timeoutMs?: number;
     signal?: AbortSignal;
+    label?: string;
   },
 ): Promise<void> {
   const timeoutMs = opts?.timeoutMs ?? RELAY_QUERY_TIMEOUT_MS;
   if (timeoutMs <= 0) return;
 
   const relays = opts?.relays ?? (await getReadRelays());
+  const filterSummary = summarizeFilter(filter);
+  const started = Date.now();
+  const byKind = new Map<number, number>();
+  let eventCount = 0;
+
+  logRelayRead('stream start', {
+    label: opts?.label,
+    filter: filterSummary,
+    relays: relays.length,
+    timeoutMs,
+  });
 
   await relayQueryQueue.run(
     () =>
       new Promise<void>((resolve) => {
         let finished = false;
-        const done = () => {
+        const done = (reason: string) => {
           if (finished) return;
           finished = true;
+          const kinds = [...byKind.entries()]
+            .map(([k, n]) => `${k}×${n}`)
+            .join(', ');
+          logRelayRead('stream done', {
+            label: opts?.label,
+            filter: filterSummary,
+            relays: relays.length,
+            result: `${eventCount} event${eventCount === 1 ? '' : 's'}${kinds ? ` (${kinds})` : ''}`,
+            ms: Date.now() - started,
+            reason,
+          });
           resolve();
         };
 
@@ -47,10 +110,14 @@ export async function streamRelayQuery(
 
         const closer = pool.subscribeMany(relays, filter, {
           maxWait: timeoutMs,
-          onevent: onEvent,
+          onevent: (event) => {
+            eventCount++;
+            byKind.set(event.kind, (byKind.get(event.kind) ?? 0) + 1);
+            onEvent(event);
+          },
           onclose: () => {
             clearTimeout(timer);
-            done();
+            done('closed');
           },
         });
 
@@ -58,6 +125,7 @@ export async function streamRelayQuery(
           'abort',
           () => {
             void closer.close('abort');
+            done('abort');
           },
           { once: true },
         );

@@ -1,5 +1,13 @@
 import { openDB, type IDBPDatabase } from 'idb';
 import type { Event } from 'nostr-tools';
+import {
+  kindLabel,
+  logCacheRead,
+  logCacheWrite,
+  logLocalRead,
+  logLocalWrite,
+  summarizeKindCounts,
+} from '../log/io-log';
 import { isTombstoned } from './tombstones';
 import { CACHE_MAX_AGE_MS, CACHE_MAX_EVENTS, KIND, type CachedEventRecord } from '../types';
 import { reactionTargetId } from '../nostr/votes';
@@ -124,6 +132,8 @@ export class EventCache {
 
     await this.persistEvictions(toEvict);
     this.enforceLimit();
+
+    logLocalRead('IndexedDB', DB_NAME, `loaded ${this.records.size} events (${STORE}), evicted ${toEvict.length} stale`);
   }
 
   async whenReady(): Promise<void> {
@@ -133,18 +143,25 @@ export class EventCache {
   getLatestByAuthors(kind: number, pubkeys: Iterable<string>): Map<string, Event> {
     const byPubkey = this.latestByAuthorKind.get(kind);
     const out = new Map<string, Event>();
-    if (!byPubkey) return out;
+    if (!byPubkey) {
+      logCacheRead('getLatestByAuthors', { kind: kindLabel(kind), requested: 0, hits: 0 });
+      return out;
+    }
+    let requested = 0;
     for (const pk of pubkeys) {
+      requested++;
       const id = byPubkey.get(pk);
       if (!id || isTombstoned(id)) continue;
       const event = this.records.get(id)?.event;
       if (event) out.set(pk, event);
     }
+    logCacheRead('getLatestByAuthors', { kind: kindLabel(kind), requested, hits: out.size });
     return out;
   }
 
   get(id: string): Event | undefined {
     const record = this.touchAccess(id);
+    logCacheRead('get', { id: id.slice(0, 8), hit: !!record, kind: record ? kindLabel(record.event.kind) : null });
     if (!record) return undefined;
     void this.db?.put(STORE, record);
     return record.event;
@@ -161,13 +178,17 @@ export class EventCache {
       out.push(record.event);
     }
 
+    logCacheRead('getMany', { requested: ids.length, hits: out.length, result: summarizeKindCounts(out) });
     void this.persistRecords(touched);
     return out;
   }
 
   getByKind(kind: number): Event[] {
     const ids = this.kindIndex.get(kind);
-    if (!ids || ids.size === 0) return [];
+    if (!ids || ids.size === 0) {
+      logCacheRead('getByKind', { kind: kindLabel(kind), count: 0 });
+      return [];
+    }
 
     const out: Event[] = [];
     for (const id of ids) {
@@ -175,7 +196,9 @@ export class EventCache {
       const event = this.records.get(id)?.event;
       if (event) out.push(event);
     }
-    return out.sort((a, b) => b.created_at - a.created_at);
+    out.sort((a, b) => b.created_at - a.created_at);
+    logCacheRead('getByKind', { kind: kindLabel(kind), count: out.length });
+    return out;
   }
 
   idsByAuthorKind(pubkey: string, kind: number): string[] {
@@ -184,13 +207,17 @@ export class EventCache {
       if (isTombstoned(id)) continue;
       if (record.event.pubkey === pubkey && record.event.kind === kind) out.push(id);
     }
+    logCacheRead('idsByAuthorKind', { kind: kindLabel(kind), pubkey: pubkey.slice(0, 8), count: out.length });
     return out;
   }
 
   getCommentsForThread(threadId: string): Event[] {
     const out: Event[] = [];
     const ids = this.kindIndex.get(KIND.COMMENT);
-    if (!ids) return out;
+    if (!ids) {
+      logCacheRead('getCommentsForThread', { threadId: threadId.slice(0, 8), count: 0 });
+      return out;
+    }
 
     for (const id of ids) {
       if (isTombstoned(id)) continue;
@@ -199,12 +226,17 @@ export class EventCache {
       const root = e.tags.find((t) => t[0] === 'E' && t[1]);
       if (root?.[1] === threadId) out.push(e);
     }
-    return out.sort((a, b) => a.created_at - b.created_at);
+    out.sort((a, b) => a.created_at - b.created_at);
+    logCacheRead('getCommentsForThread', { threadId: threadId.slice(0, 8), count: out.length });
+    return out;
   }
 
   getReactionsForTargets(targetIds: Set<string>): Event[] {
     const ids = this.kindIndex.get(KIND.REACTION);
-    if (!ids) return [];
+    if (!ids) {
+      logCacheRead('getReactionsForTargets', { targets: targetIds.size, count: 0 });
+      return [];
+    }
 
     const out: Event[] = [];
     for (const id of ids) {
@@ -212,10 +244,16 @@ export class EventCache {
       const e = this.records.get(id)?.event;
       if (e && reactionTargetId(e, targetIds)) out.push(e);
     }
+    logCacheRead('getReactionsForTargets', { targets: targetIds.size, count: out.length });
     return out;
   }
 
   put(event: Event): void {
+    this.putOne(event);
+    logCacheWrite('put', { id: event.id.slice(0, 8), kind: kindLabel(event.kind) });
+  }
+
+  private putOne(event: Event): void {
     if (event.kind === KIND.EVENT_DELETION || isTombstoned(event.id)) return;
 
     const now = Date.now();
@@ -237,16 +275,25 @@ export class EventCache {
   }
 
   putMany(events: Event[]): void {
-    for (const event of events) this.put(event);
+    if (events.length === 0) return;
+    for (const event of events) this.putOne(event);
+    logCacheWrite('putMany', { result: summarizeKindCounts(events) });
   }
 
   has(id: string): boolean {
-    return this.records.has(id);
+    const hit = this.records.has(id);
+    logCacheRead('has', { id: id.slice(0, 8), hit });
+    return hit;
   }
 
   peek(id: string): Event | undefined {
-    if (isTombstoned(id)) return undefined;
-    return this.records.get(id)?.event;
+    if (isTombstoned(id)) {
+      logCacheRead('peek', { id: id.slice(0, 8), hit: false, tombstoned: true });
+      return undefined;
+    }
+    const event = this.records.get(id)?.event;
+    logCacheRead('peek', { id: id.slice(0, 8), hit: !!event, kind: event ? kindLabel(event.kind) : null });
+    return event;
   }
 
   delete(id: string): boolean {
@@ -263,6 +310,7 @@ export class EventCache {
       }
     }
     void this.db?.delete(STORE, id);
+    logCacheWrite('delete', { id: id.slice(0, 8), kind: kindLabel(record.event.kind) });
     return true;
   }
 
@@ -272,6 +320,9 @@ export class EventCache {
       if (record.event.pubkey === pubkey && record.event.kind === kind) {
         if (this.delete(id)) removed++;
       }
+    }
+    if (removed > 0) {
+      logCacheWrite('deleteByAuthorKind', { pubkey: pubkey.slice(0, 8), kind: kindLabel(kind), count: removed });
     }
     return removed;
   }
@@ -294,6 +345,7 @@ export class EventCache {
     const tx = this.db.transaction(STORE, 'readwrite');
     await Promise.all(records.map((record) => tx.store.put(record)));
     await tx.done;
+    logLocalWrite('IndexedDB', `${DB_NAME}/${STORE}`, `persist ${records.length} access touch${records.length === 1 ? '' : 'es'}`);
   }
 
   private touch(id: string): void {
@@ -309,6 +361,7 @@ export class EventCache {
   }
 
   private enforceLimit(): void {
+    let evicted = 0;
     while (this.order.length > CACHE_MAX_EVENTS) {
       const evictId = this.order.shift();
       if (!evictId) break;
@@ -320,6 +373,10 @@ export class EventCache {
       if (record) this.indexRemove(evictId, record.event.kind, record.event.pubkey);
       this.records.delete(evictId);
       void this.db?.delete(STORE, evictId);
+      evicted++;
+    }
+    if (evicted > 0) {
+      logCacheWrite('evict', { reason: 'max-count', count: evicted });
     }
   }
 
@@ -328,6 +385,7 @@ export class EventCache {
     const tx = this.db.transaction(STORE, 'readwrite');
     await Promise.all(ids.map((id) => tx.store.delete(id)));
     await tx.done;
+    logLocalWrite('IndexedDB', `${DB_NAME}/${STORE}`, `delete ${ids.length} evicted record${ids.length === 1 ? '' : 's'}`);
   }
 }
 

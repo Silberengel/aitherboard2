@@ -1,4 +1,5 @@
 import type { Event } from 'nostr-tools';
+import { readLocalStorage, writeLocalStorage } from './cache/local-store';
 
 export const KIND = {
   THREAD: 11,
@@ -53,17 +54,13 @@ export const CLIENT_TAG = 'aitherboard';
 const CLIENT_TAG_PREF_KEY = 'aitherboard2_include_client_tag';
 
 export function loadClientTagPreference(): boolean {
-  try {
-    const raw = localStorage.getItem(CLIENT_TAG_PREF_KEY);
-    if (raw === null) return true;
-    return raw === 'true';
-  } catch {
-    return true;
-  }
+  const raw = readLocalStorage(CLIENT_TAG_PREF_KEY);
+  if (raw === null) return true;
+  return raw === 'true';
 }
 
 export function saveClientTagPreference(include: boolean): void {
-  localStorage.setItem(CLIENT_TAG_PREF_KEY, String(include));
+  writeLocalStorage(CLIENT_TAG_PREF_KEY, String(include));
 }
 
 export function tagValues(event: Event, name: string): string[] {
@@ -115,11 +112,11 @@ export function shortId(id: string): string {
 }
 
 export function loadSettings(): AppSettings {
+  const raw = readLocalStorage('aitherboard2_settings');
+  if (!raw) {
+    return { relays: [...DEFAULT_RELAYS], mediaUploadServer: DEFAULT_MEDIA_UPLOAD_SERVER };
+  }
   try {
-    const raw = localStorage.getItem('aitherboard2_settings');
-    if (!raw) {
-      return { relays: [...DEFAULT_RELAYS], mediaUploadServer: DEFAULT_MEDIA_UPLOAD_SERVER };
-    }
     const parsed = JSON.parse(raw) as AppSettings;
     if (!Array.isArray(parsed.relays) || parsed.relays.length === 0) {
       return {
@@ -137,5 +134,5 @@ export function loadSettings(): AppSettings {
 }
 
 export function saveSettings(settings: AppSettings): void {
-  localStorage.setItem('aitherboard2_settings', JSON.stringify(settings));
+  writeLocalStorage('aitherboard2_settings', JSON.stringify(settings));
 }

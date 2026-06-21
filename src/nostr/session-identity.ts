@@ -1,4 +1,5 @@
 import { generateSecretKey, getPublicKey, nip19 } from 'nostr-tools';
+import { readSessionStorage, writeSessionStorage } from '../cache/local-store';
 import { clearDeletionSyncState } from './deletions';
 import { clearMuteListCache } from './mute-list';
 import { clearUserRelayPrefs } from './relays';
@@ -42,22 +43,14 @@ export function getOrCreateSessionIdentity(): { secretKey: Uint8Array; pubkey: s
     return { secretKey: memorySecretKey, pubkey: getPublicKey(memorySecretKey) };
   }
 
-  try {
-    const stored = sessionStorage.getItem(SESSION_SK_KEY);
-    if (stored) {
-      memorySecretKey = hexToBytes(stored);
-      return { secretKey: memorySecretKey, pubkey: getPublicKey(memorySecretKey) };
-    }
-  } catch {
-    // sessionStorage unavailable
+  const stored = readSessionStorage(SESSION_SK_KEY);
+  if (stored) {
+    memorySecretKey = hexToBytes(stored);
+    return { secretKey: memorySecretKey, pubkey: getPublicKey(memorySecretKey) };
   }
 
   memorySecretKey = generateSecretKey();
-  try {
-    sessionStorage.setItem(SESSION_SK_KEY, bytesToHex(memorySecretKey));
-  } catch {
-    // in-memory only for this page load
-  }
+  writeSessionStorage(SESSION_SK_KEY, bytesToHex(memorySecretKey));
   return { secretKey: memorySecretKey, pubkey: getPublicKey(memorySecretKey) };
 }
 

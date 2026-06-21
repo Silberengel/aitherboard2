@@ -1,3 +1,5 @@
+import { readLocalStorage, writeLocalStorage } from './local-store';
+
 const STORAGE_KEY = 'aitherboard2_read_state';
 const SYNC_INTERVAL_MS = 10 * 60 * 1000;
 
@@ -19,9 +21,9 @@ function toActivityMs(activityAt: number): number {
 }
 
 function loadStore(): ReadStateStore {
+  const raw = readLocalStorage(STORAGE_KEY);
+  if (!raw) return {};
   try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    if (!raw) return {};
     const parsed = JSON.parse(raw) as Record<string, unknown>;
     const store: ReadStateStore = {};
     for (const [pubkey, val] of Object.entries(parsed)) {
@@ -38,11 +40,7 @@ function loadStore(): ReadStateStore {
 }
 
 function saveStore(store: ReadStateStore): void {
-  try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(store));
-  } catch {
-    // storage unavailable
-  }
+  writeLocalStorage(STORAGE_KEY, JSON.stringify(store));
 }
 
 function loadLastSeenAt(pubkey: string): number | null {

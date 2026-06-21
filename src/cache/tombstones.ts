@@ -1,31 +1,29 @@
+import { readLocalStorage, writeLocalStorage } from './local-store';
+
 const STORAGE_KEY = 'aitherboard2_tombstones';
 
 let cached: Set<string> | null = null;
 
 function loadTombstones(): Set<string> {
   if (cached) return cached;
-  try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    if (raw) {
+  const raw = readLocalStorage(STORAGE_KEY);
+  if (raw) {
+    try {
       const parsed = JSON.parse(raw) as unknown;
       if (Array.isArray(parsed)) {
         cached = new Set(parsed.filter((id): id is string => typeof id === 'string' && id.length > 0));
         return cached;
       }
+    } catch {
+      // ignore
     }
-  } catch {
-    // ignore
   }
   cached = new Set();
   return cached;
 }
 
 function persistTombstones(): void {
-  try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify([...loadTombstones()]));
-  } catch {
-    // storage unavailable
-  }
+  writeLocalStorage(STORAGE_KEY, JSON.stringify([...loadTombstones()]));
 }
 
 export function isTombstoned(id: string): boolean {

@@ -1,5 +1,6 @@
 import type { Event, Filter } from 'nostr-tools';
 import { eventCache } from '../cache/event-cache';
+import { logCacheRead, summarizeFilter } from '../log/io-log';
 import { KIND, normalizeBoardTag, tagValues } from '../types';
 
 function referencesAnyTag(event: Event, name: string, values: string[]): boolean {
@@ -51,8 +52,9 @@ export function queryCacheForFilter(filter: Filter): Event[] {
 
   const matched = pool.filter((e) => eventMatchesFilter(e, filter));
   matched.sort((a, b) => b.created_at - a.created_at);
-  if (filter.limit != null) return matched.slice(0, filter.limit);
-  return matched;
+  const result = filter.limit != null ? matched.slice(0, filter.limit) : matched;
+  logCacheRead('queryFilter', { filter: summarizeFilter(filter), pool: pool.length, matched: result.length });
+  return result;
 }
 
 export function commentReferencesAny(event: Event, targetIds: Iterable<string>): boolean {

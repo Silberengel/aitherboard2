@@ -1,3 +1,5 @@
+import { readLocalStorage, writeLocalStorage } from '../cache/local-store';
+
 export type QueryAge = '30d' | '90d' | '6mo' | '1y';
 
 export const QUERY_AGE_OPTIONS: { value: QueryAge; label: string; days: number }[] = [
@@ -13,21 +15,13 @@ export function sinceForAge(age: QueryAge): number {
 }
 
 export function loadQueryAge(storageKey: string, fallback: QueryAge = '30d'): QueryAge {
-  try {
-    const raw = localStorage.getItem(storageKey);
-    if (QUERY_AGE_OPTIONS.some((o) => o.value === raw)) return raw as QueryAge;
-  } catch {
-    // ignore
-  }
+  const raw = readLocalStorage(storageKey);
+  if (QUERY_AGE_OPTIONS.some((o) => o.value === raw)) return raw as QueryAge;
   return fallback;
 }
 
 export function saveQueryAge(storageKey: string, age: QueryAge): void {
-  try {
-    localStorage.setItem(storageKey, age);
-  } catch {
-    // ignore
-  }
+  writeLocalStorage(storageKey, age);
 }
 
 export function queryAgeSelectHtml(

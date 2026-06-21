@@ -1,5 +1,6 @@
 import { type Event, SimplePool } from 'nostr-tools';
 import { DEFAULT_RELAYS, KIND, loadSettings } from '../types';
+import { RELAY_QUERY_TIMEOUT_MS, syncRelayQuery } from './relay-stream';
 import { relayQueryQueue } from './relay-queue';
 import { getActivePubkey, resolveSigningIdentity, usesExtensionIdentity } from './session-identity';
 
@@ -102,7 +103,11 @@ async function fetchKindEvents(
   const pool = new SimplePool();
   try {
     const events = await relayQueryQueue.run(() =>
-      pool.querySync(relays, { kinds: [kind], authors: [pubkey], limit: 3 }, { maxWait: 5000 }),
+      syncRelayQuery(
+        pool,
+        { kinds: [kind], authors: [pubkey], limit: 3 },
+        { relays, timeoutMs: RELAY_QUERY_TIMEOUT_MS, label: `relay-prefs kind-${kind}` },
+      ),
     );
     return latestEvent(events);
   } finally {

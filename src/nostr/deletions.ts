@@ -3,6 +3,7 @@ import { SimplePool } from 'nostr-tools';
 import { eventCache } from '../cache/event-cache';
 import { tombstoneEvents } from '../cache/tombstone-cache';
 import { getReadRelays } from './relays';
+import { RELAY_QUERY_TIMEOUT_MS, syncRelayQuery } from './relay-stream';
 import { relayQueryQueue } from './relay-queue';
 import { getActivePubkey, resolveSigningIdentity, usesExtensionIdentity } from './session-identity';
 import { KIND } from '../types';
@@ -65,7 +66,11 @@ async function fetchDeletionEvents(relays: string[], pubkey: string): Promise<Ev
     const byId = new Map<string, Event>();
     for (const filter of filters) {
       const batch = await relayQueryQueue.run(() =>
-        pool.querySync(relays, filter, { maxWait: 5000 }),
+        syncRelayQuery(pool, filter, {
+          relays,
+          timeoutMs: RELAY_QUERY_TIMEOUT_MS,
+          label: 'deletions',
+        }),
       );
       for (const event of batch) {
         if (event.kind !== KIND.EVENT_DELETION) continue;

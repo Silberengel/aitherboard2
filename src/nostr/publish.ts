@@ -1,4 +1,5 @@
 import { type Event, type EventTemplate, SimplePool } from 'nostr-tools';
+import { kindLabel, logRelayWrite } from '../log/io-log';
 import { mentionTags, extractMentionPubkeys } from './mentions';
 import { signEvent } from './nip98';
 import { fetchRecipientInbox, getWriteRelays } from './relays';
@@ -15,6 +16,11 @@ async function publishEvent(event: Event, extraInboxes: string[] = []): Promise<
 
   const pool = new SimplePool();
   try {
+    logRelayWrite('publish', {
+      id: event.id.slice(0, 8),
+      kind: kindLabel(event.kind),
+      relays: relays.length,
+    });
     await Promise.any(pool.publish(relays, event));
   } finally {
     pool.close(relays);
