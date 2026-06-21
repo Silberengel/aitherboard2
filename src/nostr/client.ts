@@ -488,17 +488,22 @@ class NostrClient {
       if (opts?.since == null || r.created_at >= opts.since) byId.set(r.id, r);
     }
 
-    const hadCache = byId.size > 0;
     const forceRelay = opts?.forceRelay ?? false;
 
     for (const chunk of chunkIds(ids, REACTION_CHUNK)) {
+      const chunkSet = new Set(chunk);
+      const chunkHasCache = [...byId.values()].some((r) => {
+        const targetId = reactionTargetId(r, idSet);
+        return targetId != null && chunkSet.has(targetId);
+      });
+
       const filter: Filter = {
         kinds: [KIND.REACTION],
         '#e': chunk,
         limit: 300,
         ...(opts?.since != null ? { since: opts.since } : {}),
       };
-      if (hadCache && !forceRelay) {
+      if (chunkHasCache && !forceRelay) {
         this.refreshFilterInBackground(filter);
         continue;
       }

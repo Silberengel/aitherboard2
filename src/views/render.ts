@@ -636,7 +636,7 @@ export async function renderThread(root: HTMLElement, id: string, scrollToPostId
     let streamDone = false;
     let renderQueued = false;
 
-    const opBodyPreview = escapeHtml(threadEvent.content).replace(/\n/g, '<br>');
+    const opBodyPreview = renderPostBodyPreview(threadEvent.content);
 
     main.innerHTML = `
       <article class="post op" id="post-${escapeHtml(threadEvent.id)}">

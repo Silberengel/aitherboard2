@@ -19,10 +19,13 @@ interface UserRelayPrefs {
 let cachedPrefs: UserRelayPrefs | null = null;
 let cachedReadRelays: { key: string; urls: string[] } | null = null;
 let prefsInFlight: Promise<UserRelayPrefs | null> | null = null;
+let prefsInFlightForPubkey: string | null = null;
 
 export function clearUserRelayPrefs(): void {
   cachedPrefs = null;
   cachedReadRelays = null;
+  prefsInFlight = null;
+  prefsInFlightForPubkey = null;
 }
 
 export function normalizeRelayUrl(url: string): string {
@@ -160,11 +163,14 @@ export async function ensureUserRelayPrefs(): Promise<UserRelayPrefs | null> {
 
   const pubkey = getActivePubkey();
   if (cachedPrefs?.pubkey === pubkey) return cachedPrefs;
-  if (prefsInFlight) return prefsInFlight;
+  if (prefsInFlight && prefsInFlightForPubkey === pubkey) return prefsInFlight;
 
+  prefsInFlightForPubkey = pubkey;
   prefsInFlight = (async () => {
     const relays = bootstrapRelays();
     const { list, blocked } = await fetchRelayPrefsEvents(pubkey, relays);
+
+    if (getActivePubkey() !== pubkey) return null;
 
     cachedPrefs = {
       pubkey,
@@ -177,6 +183,7 @@ export async function ensureUserRelayPrefs(): Promise<UserRelayPrefs | null> {
     return cachedPrefs;
   })().finally(() => {
     prefsInFlight = null;
+    prefsInFlightForPubkey = null;
   });
 
   return prefsInFlight;
