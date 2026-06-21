@@ -404,6 +404,8 @@ export async function renderBoard(root: HTMLElement, tag: string): Promise<void>
   }
 
   function renderList(): void {
+    for (const t of threads) nostr.rememberThread(t);
+
     bumpBtn.classList.toggle('active', sort === 'bump');
     newBtn.classList.toggle('active', sort === 'new');
     topBtn.classList.toggle('active', sort === 'top');
@@ -589,15 +591,20 @@ export async function renderThread(root: HTMLElement, id: string, scrollToPostId
     await eventCache.whenReady();
     if (gen !== threadRenderGen) return;
 
-    const fetched = await nostr.fetchThread(id);
+    let thread = nostr.getCachedThread(id);
+    if (thread) {
+      nostr.refreshThreadInBackground(id);
+    } else {
+      thread = await nostr.fetchThread(id);
+    }
     if (gen !== threadRenderGen) return;
-    if (!fetched) {
+    if (!thread) {
       main.innerHTML = '<p class="error">Thread not found.</p>';
       return;
     }
 
-    const thread = fetched;
-    const board = boardTag(thread);
+    const threadEvent = thread;
+    const board = boardTag(threadEvent);
     const viewerPubkey = getActivePubkey();
 
     const header = root.querySelector('.site-header');
@@ -609,7 +616,7 @@ export async function renderThread(root: HTMLElement, id: string, scrollToPostId
       ])}</nav>`;
     }
 
-    let profiles = profilesFromCache([thread.pubkey]);
+    let profiles = profilesFromCache([threadEvent.pubkey]);
     const comments: Event[] = [];
     const commentIds = new Set<string>();
     const bodies = new Map<string, string>();
@@ -619,11 +626,13 @@ export async function renderThread(root: HTMLElement, id: string, scrollToPostId
     let streamDone = false;
     let renderQueued = false;
 
+    const opBodyPreview = escapeHtml(threadEvent.content).replace(/\n/g, '<br>');
+
     main.innerHTML = `
-      <article class="post op" id="post-${escapeHtml(thread.id)}">
-        ${renderPostHeader(thread, profiles, voteButtonsHtml(thread.id, { upvotes: 0, downvotes: 0, userVote: null, userReactionId: null }))}
-        <h2 class="post-title">${escapeHtml(threadTitle(thread))}</h2>
-        <div class="post-body"><p class="muted">Loading…</p></div>
+      <article class="post op" id="post-${escapeHtml(threadEvent.id)}">
+        ${renderPostHeader(threadEvent, profiles, voteButtonsHtml(threadEvent.id, { upvotes: 0, downvotes: 0, userVote: null, userReactionId: null }))}
+        <h2 class="post-title">${escapeHtml(threadTitle(threadEvent))}</h2>
+        <div class="post-body">${opBodyPreview}</div>
       </article>
 
       <section class="panel replies">
@@ -647,10 +656,10 @@ export async function renderThread(root: HTMLElement, id: string, scrollToPostId
     const replyListEl = main.querySelector('#reply-list')!;
     const replyFormHost = main.querySelector('#reply-form-host')!;
 
-    const voteTargets = new Map<string, Event>([[thread.id, thread]]);
+    const voteTargets = new Map<string, Event>([[threadEvent.id, threadEvent]]);
 
     function postIdSet(): Set<string> {
-      return new Set([thread.id, ...comments.map((c) => c.id)]);
+      return new Set([threadEvent.id, ...comments.map((c) => c.id)]);
     }
 
     function updateReplyCount(): void {
@@ -737,31 +746,36 @@ export async function renderThread(root: HTMLElement, id: string, scrollToPostId
     }
 
     async function loadThreadOp(): Promise<void> {
+      const needProfile = !profiles.has(threadEvent.pubkey);
       const [threadProfiles, threadEmoji] = await Promise.all([
-        nostr.fetchProfiles([thread.pubkey]),
-        buildEmojiLookup([thread]),
+        needProfile ? nostr.fetchProfiles([threadEvent.pubkey]) : Promise.resolve(new Map<string, Event>()),
+        buildEmojiLookup([threadEvent]),
       ]);
       if (gen !== threadRenderGen) return;
 
       for (const [pk, profile] of threadProfiles) profiles.set(pk, profile);
-      const threadBodies = await renderPostBodies([thread], threadEmoji);
+      const threadBodies = await renderPostBodies([threadEvent], threadEmoji);
       if (gen !== threadRenderGen) return;
 
       const opArticle = main.querySelector('.post.op');
       if (opArticle) {
-        opArticle.querySelector('.post-body')!.innerHTML = threadBodies.get(thread.id) ?? '';
+        opArticle.querySelector('.post-body')!.innerHTML = threadBodies.get(threadEvent.id) ?? '';
         const head = opArticle.querySelector('.post-head');
         if (head) {
           head.outerHTML = renderPostHeader(
-            thread,
+            threadEvent,
             profiles,
-            voteButtonsHtml(thread.id, { upvotes: 0, downvotes: 0, userVote: null, userReactionId: null }),
+            voteButtonsHtml(threadEvent.id, { upvotes: 0, downvotes: 0, userVote: null, userReactionId: null }),
           );
         }
       }
     }
 
     async function loadRepliesAndFinalize(): Promise<void> {
+      nostr.primeCachedComments([id], addComment);
+      await flushNewComments();
+      if (gen !== threadRenderGen) return;
+
       await nostr.streamCommentsForThreads([id], addComment);
       if (gen !== threadRenderGen) return;
       streamDone = true;
@@ -769,7 +783,7 @@ export async function renderThread(root: HTMLElement, id: string, scrollToPostId
       await flushNewComments();
       if (gen !== threadRenderGen) return;
 
-      const postIds = [thread.id, ...comments.map((c) => c.id)];
+      const postIds = [threadEvent.id, ...comments.map((c) => c.id)];
       const ids = postIdSet();
       const reactions = await nostr.fetchReactionsForEvents(postIds);
       if (gen !== threadRenderGen) return;
@@ -782,11 +796,11 @@ export async function renderThread(root: HTMLElement, id: string, scrollToPostId
         const head = opArticle.querySelector('.post-head');
         if (head) {
           head.outerHTML = renderPostHeader(
-            thread,
+            threadEvent,
             profiles,
             voteButtonsHtml(
-              thread.id,
-              tallyForPost(reactionsByTarget, thread.id, ids, viewerPubkey),
+              threadEvent.id,
+              tallyForPost(reactionsByTarget, threadEvent.id, ids, viewerPubkey),
             ),
           );
         }
@@ -797,10 +811,10 @@ export async function renderThread(root: HTMLElement, id: string, scrollToPostId
 
       const replyTargets: ReplyTarget[] = [
         {
-          id: thread.id,
-          pubkey: thread.pubkey,
-          kind: thread.kind,
-          label: shortId(thread.id),
+          id: threadEvent.id,
+          pubkey: threadEvent.pubkey,
+          kind: threadEvent.kind,
+          label: shortId(threadEvent.id),
         },
         ...comments.map((c) => ({
           id: c.id,
@@ -811,7 +825,7 @@ export async function renderThread(root: HTMLElement, id: string, scrollToPostId
       ];
 
       replyFormHost.innerHTML = replyFormHtml();
-      bindReplyForm(main, thread, replyTargets, () => {
+      bindReplyForm(main, threadEvent, replyTargets, () => {
         navigate({ page: 'thread', id });
       });
       bindCopyNeventButtons(main);

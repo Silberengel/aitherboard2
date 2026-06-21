@@ -33,6 +33,9 @@ function chunkIds(ids: string[], size: number): string[][] {
   return chunks;
 }
 
+/** Threads recently shown in lists — survives until eventCache is consulted. */
+const recentThreads = new Map<string, Event>();
+
 class NostrClient {
   private pool = new SimplePool();
   private inflightQueries = new Map<string, Promise<Event[]>>();
@@ -51,6 +54,47 @@ class NostrClient {
       .filter((e) => eventHasBoardTag(e, tag))
       .sort((a, b) => b.created_at - a.created_at)
       .slice(0, limit);
+  }
+
+  /** Remember a thread shown in a list so navigation can open it without a relay round-trip. */
+  rememberThread(event: Event): void {
+    if (event.kind !== KIND.THREAD) return;
+    recentThreads.set(event.id, event);
+    eventCache.put(event);
+  }
+
+  /** Synchronous cache lookup — eventCache plus recently listed threads. */
+  getCachedThread(threadId: string): Event | null {
+    const cached = eventCache.peek(threadId);
+    if (cached?.kind === KIND.THREAD) return cached;
+    const recent = recentThreads.get(threadId);
+    if (recent?.kind === KIND.THREAD) {
+      eventCache.put(recent);
+      return recent;
+    }
+    return null;
+  }
+
+  /** Emit cached comments immediately (no relay wait). Returns count emitted. */
+  primeCachedComments(
+    threadIds: string[],
+    onEvent: (event: Event) => void,
+    opts?: { since?: number },
+  ): number {
+    const ids = [...new Set(threadIds)].slice(0, 50);
+    let count = 0;
+    for (const id of ids) {
+      for (const c of eventCache.getCommentsForThread(id)) {
+        if (opts?.since != null && c.created_at < opts.since) continue;
+        onEvent(c);
+        count++;
+      }
+    }
+    return count;
+  }
+
+  refreshThreadInBackground(threadId: string): void {
+    void this.refreshThreadFromRelays(threadId);
   }
 
   private async getMuteList(): Promise<MuteList> {
@@ -196,12 +240,11 @@ class NostrClient {
   async fetchThread(threadId: string): Promise<Event | null> {
     await eventCache.whenReady();
 
-    const cached = eventCache.peek(threadId);
-    const cachedThread = cached?.kind === KIND.THREAD ? cached : undefined;
-
-    void this.refreshThreadFromRelays(threadId);
-
-    if (cachedThread) return cachedThread;
+    const cachedThread = this.getCachedThread(threadId);
+    if (cachedThread) {
+      this.refreshThreadInBackground(threadId);
+      return cachedThread;
+    }
     return this.refreshThreadFromRelays(threadId);
   }
 
