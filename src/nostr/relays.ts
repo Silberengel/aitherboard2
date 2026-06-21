@@ -18,6 +18,7 @@ interface UserRelayPrefs {
 
 let cachedPrefs: UserRelayPrefs | null = null;
 let cachedReadRelays: { key: string; urls: string[] } | null = null;
+let prefsInFlight: Promise<UserRelayPrefs | null> | null = null;
 
 export function clearUserRelayPrefs(): void {
   cachedPrefs = null;
@@ -95,6 +96,32 @@ function latestEvent(events: Event[]): Event | null {
   return events.reduce((a, b) => (a.created_at >= b.created_at ? a : b));
 }
 
+async function fetchRelayPrefsEvents(
+  pubkey: string,
+  relays: string[],
+): Promise<{ list: Event | null; blocked: Event | null }> {
+  const pool = new SimplePool();
+  try {
+    return await relayQueryQueue.run(async () => {
+      const [listEvents, blockedEvents] = await Promise.all([
+        syncRelayQuery(
+          pool,
+          { kinds: [KIND.RELAY_LIST], authors: [pubkey], limit: 3 },
+          { relays, timeoutMs: RELAY_QUERY_TIMEOUT_MS, label: 'relay-prefs kind-10002' },
+        ),
+        syncRelayQuery(
+          pool,
+          { kinds: [KIND.BLOCKED_RELAYS], authors: [pubkey], limit: 3 },
+          { relays, timeoutMs: RELAY_QUERY_TIMEOUT_MS, label: 'relay-prefs kind-10006' },
+        ),
+      ]);
+      return { list: latestEvent(listEvents), blocked: latestEvent(blockedEvents) };
+    });
+  } finally {
+    pool.close(relays);
+  }
+}
+
 async function fetchKindEvents(
   pubkey: string,
   kind: number,
@@ -133,18 +160,26 @@ export async function ensureUserRelayPrefs(): Promise<UserRelayPrefs | null> {
 
   const pubkey = getActivePubkey();
   if (cachedPrefs?.pubkey === pubkey) return cachedPrefs;
+  if (prefsInFlight) return prefsInFlight;
 
-  const relays = bootstrapRelays();
-  const lists = await fetchRelayLists(pubkey, relays);
-  const blocked = await fetchBlockedRelays(pubkey, relays);
+  prefsInFlight = (async () => {
+    const relays = bootstrapRelays();
+    const { list, blocked } = await fetchRelayPrefsEvents(pubkey, relays);
 
-  cachedPrefs = {
-    pubkey,
-    inbox: lists.inbox,
-    outbox: lists.outbox,
-    blocked: new Set(blocked.map(normalizeRelayUrl)),
-  };
-  return cachedPrefs;
+    cachedPrefs = {
+      pubkey,
+      inbox: list ? parseRelayListEvent(list).inbox : [],
+      outbox: list ? parseRelayListEvent(list).outbox : [],
+      blocked: new Set(
+        (blocked ? parseBlockedRelaysEvent(blocked) : []).map(normalizeRelayUrl),
+      ),
+    };
+    return cachedPrefs;
+  })().finally(() => {
+    prefsInFlight = null;
+  });
+
+  return prefsInFlight;
 }
 
 export async function getReadRelays(): Promise<string[]> {

@@ -10,13 +10,20 @@ import { ensureMuteList, filterMutedEvents, type MuteList } from './mute-list';
 import { boardTagVariants, eventHasBoardTag, queryCacheForFilter, queryCachedCommentsForTargets } from './filter-match';
 import { relayQueryQueue } from './relay-queue';
 import { getReadRelays } from './relays';
-import { queryDeadline, streamRelayQuery, syncRelayQuery } from './relay-stream';
+import {
+  queryDeadline,
+  RELAY_QUERY_TIMEOUT_MS,
+  streamRelayQuery,
+  syncRelayQuery,
+} from './relay-stream';
 import { eventCache } from '../cache/event-cache';
 import { KIND, loadSettings, normalizeBoardTag, type ThreadStats } from '../types';
 import { normalizeVoteContent, reactionTargetId } from './votes';
 
 const COMMENT_CHUNK = 15;
 const REACTION_CHUNK = 15;
+/** When cache already has data, only wait this long for fresh relay results. */
+const CACHE_RELAY_REFRESH_MS = 3_000;
 
 export interface FetchOpts {
   /** When true, always query relays even if cache has matches. */
@@ -39,8 +46,15 @@ const recentThreads = new Map<string, Event>();
 class NostrClient {
   private pool = new SimplePool();
   private inflightQueries = new Map<string, Promise<Event[]>>();
+  private inflightCommentStreams = new Map<string, Promise<Event[]>>();
   private muteListCache: MuteList | null = null;
   private muteInFlight: Promise<MuteList> | null = null;
+  private profileCoalesceKeys = new Set<string>();
+  private profileCoalesceWaiters: Array<{
+    wanted: string[];
+    resolve: (profiles: Map<string, Event>) => void;
+  }> = [];
+  private profileCoalesceFlush: Promise<void> | null = null;
 
   get relays(): string[] {
     return loadSettings().relays;
@@ -60,6 +74,8 @@ class NostrClient {
   rememberThread(event: Event): void {
     if (event.kind !== KIND.THREAD) return;
     recentThreads.set(event.id, event);
+    const existing = eventCache.peek(event.id);
+    if (existing && existing.created_at >= event.created_at) return;
     eventCache.put(event);
   }
 
@@ -94,7 +110,7 @@ class NostrClient {
   }
 
   refreshThreadInBackground(threadId: string): void {
-    void this.refreshThreadFromRelays(threadId);
+    void this.refreshThreadFromRelays(threadId, CACHE_RELAY_REFRESH_MS);
   }
 
   private async getMuteList(): Promise<MuteList> {
@@ -248,12 +264,26 @@ class NostrClient {
     return this.refreshThreadFromRelays(threadId);
   }
 
-  private async refreshThreadFromRelays(threadId: string): Promise<Event | null> {
-    let batch = await this.fetchFromRelays([
-      { ids: [threadId], kinds: [KIND.THREAD], limit: 1 },
-    ]);
+  private async refreshThreadFromRelays(
+    threadId: string,
+    timeoutMs = RELAY_QUERY_TIMEOUT_MS,
+  ): Promise<Event | null> {
+    const relays = await getReadRelays();
+    let batch = await relayQueryQueue.run(() =>
+      syncRelayQuery(
+        this.pool,
+        { ids: [threadId], kinds: [KIND.THREAD], limit: 1 },
+        { relays, timeoutMs, label: 'thread-refresh' },
+      ),
+    );
     if (batch.length === 0) {
-      batch = await this.fetchFromRelays([{ ids: [threadId], limit: 1 }]);
+      batch = await relayQueryQueue.run(() =>
+        syncRelayQuery(
+          this.pool,
+          { ids: [threadId], limit: 1 },
+          { relays, timeoutMs, label: 'thread-refresh' },
+        ),
+      );
     }
 
     const event = batch[0] ?? null;
@@ -295,33 +325,28 @@ class NostrClient {
       onEvent?.(event);
     };
 
-    for (const tag of tags) {
-      const filter: Filter = {
-        kinds: [KIND.THREAD],
-        '#t': [tag],
-        limit,
-        ...(opts?.since != null ? { since: opts.since } : {}),
-      };
-      for (const e of queryCacheForFilter(filter)) emit(e);
+    for (const e of this.getCachedBoardThreads(boardNorm, limit)) {
+      if (opts?.since != null && e.created_at < opts.since) continue;
+      emit(e);
     }
 
-    for (const tag of tags) {
-      if (deadline.expired()) break;
+    const hadCache = byId.size > 0;
+    if (!deadline.expired()) {
       const filter: Filter = {
         kinds: [KIND.THREAD],
-        '#t': [tag],
+        '#t': tags,
         limit,
         ...(opts?.since != null ? { since: opts.since } : {}),
       };
-      await streamRelayQuery(
-        this.pool,
-        filter,
-        (event) => {
-          eventCache.put(event);
-          emit(event);
-        },
-        { timeoutMs: deadline.remaining(), label: 'board-threads' },
-      );
+      const relayTimeout = hadCache
+        ? Math.min(CACHE_RELAY_REFRESH_MS, deadline.remaining())
+        : deadline.remaining();
+      if (relayTimeout > 0) {
+        await streamRelayQuery(this.pool, filter, (event) => emit(event), {
+          timeoutMs: relayTimeout,
+          label: 'board-threads',
+        });
+      }
     }
 
     eventCache.putMany([...byId.values()]);
@@ -341,10 +366,28 @@ class NostrClient {
     onEvent?: (event: Event) => void,
     opts?: { since?: number },
   ): Promise<Event[]> {
-    await eventCache.whenReady();
-
     const ids = [...new Set(threadIds)].slice(0, 50);
     if (ids.length === 0) return [];
+
+    const key = ids.slice().sort().join(',');
+    const inflight = this.inflightCommentStreams.get(key);
+    if (inflight) return inflight;
+
+    const work = this.doStreamCommentsForThreads(ids, onEvent, opts);
+    this.inflightCommentStreams.set(key, work);
+    try {
+      return await work;
+    } finally {
+      this.inflightCommentStreams.delete(key);
+    }
+  }
+
+  private async doStreamCommentsForThreads(
+    ids: string[],
+    onEvent?: (event: Event) => void,
+    opts?: { since?: number },
+  ): Promise<Event[]> {
+    await eventCache.whenReady();
 
     const byId = new Map<string, Event>();
     const mutes = await this.getMuteList();
@@ -364,8 +407,13 @@ class NostrClient {
       }
     }
 
+    const hadCache = byId.size > 0;
     for (const chunk of chunkIds(ids, COMMENT_CHUNK)) {
       if (deadline.expired()) break;
+      const relayTimeout = hadCache
+        ? Math.min(CACHE_RELAY_REFRESH_MS, deadline.remaining())
+        : deadline.remaining();
+      if (relayTimeout <= 0) break;
       await streamRelayQuery(
         this.pool,
         {
@@ -374,11 +422,8 @@ class NostrClient {
           limit: 500,
           ...(opts?.since != null ? { since: opts.since } : {}),
         },
-        (event) => {
-          eventCache.put(event);
-          emit(event);
-        },
-        { timeoutMs: deadline.remaining(), label: 'comments' },
+        (event) => emit(event),
+        { timeoutMs: relayTimeout, label: 'comments' },
       );
     }
 
@@ -443,15 +488,21 @@ class NostrClient {
       if (opts?.since == null || r.created_at >= opts.since) byId.set(r.id, r);
     }
 
+    const hadCache = byId.size > 0;
+    const forceRelay = opts?.forceRelay ?? false;
+
     for (const chunk of chunkIds(ids, REACTION_CHUNK)) {
-      const batch = await this.fetchFromRelays([
-        {
-          kinds: [KIND.REACTION],
-          '#e': chunk,
-          limit: 300,
-          ...(opts?.since != null ? { since: opts.since } : {}),
-        },
-      ]);
+      const filter: Filter = {
+        kinds: [KIND.REACTION],
+        '#e': chunk,
+        limit: 300,
+        ...(opts?.since != null ? { since: opts.since } : {}),
+      };
+      if (hadCache && !forceRelay) {
+        this.refreshFilterInBackground(filter);
+        continue;
+      }
+      const batch = await this.fetchFromRelays([filter]);
       for (const r of batch) {
         if (reactionTargetId(r, idSet)) byId.set(r.id, r);
       }
@@ -466,15 +517,13 @@ class NostrClient {
     if (unique.length === 0) return new Map();
 
     const fromCache = eventCache.getLatestByAuthors(KIND.METADATA, unique);
-
     const missing = unique.filter((pk) => !fromCache.has(pk));
+
     if (missing.length > 0) {
-      const events = await this.fetchEvents([
-        { kinds: [KIND.METADATA], authors: missing, limit: missing.length },
-      ]);
-      for (const e of events) {
-        const prev = fromCache.get(e.pubkey);
-        if (!prev || e.created_at > prev.created_at) fromCache.set(e.pubkey, e);
+      const fetched = await this.coalesceProfileFetch(missing);
+      for (const [pk, profile] of fetched) {
+        const prev = fromCache.get(pk);
+        if (!prev || profile.created_at > prev.created_at) fromCache.set(pk, profile);
       }
     }
 
@@ -484,6 +533,46 @@ class NostrClient {
       if (profile) map.set(pk, profile);
     }
     return map;
+  }
+
+  private coalesceProfileFetch(pubkeys: string[]): Promise<Map<string, Event>> {
+    return new Promise((resolve) => {
+      this.profileCoalesceWaiters.push({ wanted: pubkeys, resolve });
+      for (const pk of pubkeys) this.profileCoalesceKeys.add(pk);
+      if (!this.profileCoalesceFlush) {
+        this.profileCoalesceFlush = this.flushProfileCoalesce().finally(() => {
+          this.profileCoalesceFlush = null;
+        });
+      }
+    });
+  }
+
+  private async flushProfileCoalesce(): Promise<void> {
+    await new Promise<void>((resolve) => queueMicrotask(resolve));
+
+    const waiters = this.profileCoalesceWaiters.splice(0);
+    const keys = [...this.profileCoalesceKeys];
+    this.profileCoalesceKeys.clear();
+
+    const fetched = new Map<string, Event>();
+    if (keys.length > 0) {
+      const events = await this.fetchEvents([
+        { kinds: [KIND.METADATA], authors: keys, limit: keys.length },
+      ]);
+      for (const e of events) {
+        const prev = fetched.get(e.pubkey);
+        if (!prev || e.created_at > prev.created_at) fetched.set(e.pubkey, e);
+      }
+    }
+
+    for (const waiter of waiters) {
+      const subset = new Map<string, Event>();
+      for (const pk of waiter.wanted) {
+        const profile = fetched.get(pk);
+        if (profile) subset.set(pk, profile);
+      }
+      waiter.resolve(subset);
+    }
   }
 
   /** Board tags from cached threads only — instant first paint. */
@@ -553,15 +642,21 @@ class NostrClient {
 
     for (const e of queryCacheForFilter(filter)) addThread(e);
 
+    const hadCache = events.size > 0;
     if (!deadline.expired()) {
-      await streamRelayQuery(
-        this.pool,
-        filter,
-        (event) => {
-          addThread(event);
-        },
-        { timeoutMs: deadline.remaining(), label: 'discover-boards' },
-      );
+      const relayTimeout = hadCache
+        ? Math.min(CACHE_RELAY_REFRESH_MS, deadline.remaining())
+        : deadline.remaining();
+      if (relayTimeout > 0) {
+        await streamRelayQuery(
+          this.pool,
+          filter,
+          (event) => {
+            addThread(event);
+          },
+          { timeoutMs: relayTimeout, label: 'discover-boards' },
+        );
+      }
     }
 
     if (events.size > 0) eventCache.putMany([...events.values()]);

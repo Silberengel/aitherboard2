@@ -4,8 +4,12 @@ import { logCacheRead, summarizeFilter } from '../log/io-log';
 import { KIND, normalizeBoardTag, tagValues } from '../types';
 
 function referencesAnyTag(event: Event, name: string, values: string[]): boolean {
-  const onEvent = new Set(tagValues(event, name));
-  return values.some((v) => onEvent.has(v));
+  const onEvent =
+    name === 't'
+      ? new Set(tagValues(event, 't').map((v) => normalizeBoardTag(v)))
+      : new Set(tagValues(event, name));
+  const matchValues = name === 't' ? values.map((v) => normalizeBoardTag(v)) : values;
+  return matchValues.some((v) => onEvent.has(v));
 }
 
 export function eventMatchesFilter(event: Event, filter: Filter): boolean {

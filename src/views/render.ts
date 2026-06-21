@@ -2,10 +2,11 @@ import type { Event } from 'nostr-tools';
 import { filterBoards, type BoardEntry } from '../nostr/board-search';
 import { eventCache } from '../cache/event-cache';
 import { bindUnreadDismissals, isUnread, markAllRead, syncMarkAllReadButton } from '../cache/read-state';
-import { renderPostBodies } from '../content/render';
-import { buildEmojiLookup } from '../nostr/emoji';
+import { renderPostBodies, renderPostBodyPreview } from '../content/render';
+import { getEmojiResolver } from '../nostr/emoji';
 import { getCommentParentId } from '../nostr/comments';
 import { nostr } from '../nostr/client';
+import { RELAY_QUERY_TIMEOUT_MS } from '../nostr/relay-stream';
 import {
   loadQueryAge,
   queryAgeSelectHtml,
@@ -51,6 +52,12 @@ function threadsSince(threads: Event[], since: number): Event[] {
 
 function profilesFromCache(pubkeys: string[]): Map<string, Event> {
   return eventCache.getLatestByAuthors(KIND.METADATA, pubkeys);
+}
+
+function mergeProfilesFromCache(pubkeys: Iterable<string>, into: Map<string, Event>): void {
+  for (const [pk, profile] of profilesFromCache([...new Set(pubkeys)])) {
+    into.set(pk, profile);
+  }
 }
 
 function boardThreadScores(
@@ -395,7 +402,7 @@ export async function renderBoard(root: HTMLElement, tag: string): Promise<void>
   }
 
   function applyCachedProfiles(): void {
-    profiles = profilesFromCache(threads.map((t) => t.pubkey));
+    mergeProfilesFromCache(threads.map((t) => t.pubkey), profiles);
   }
 
   async function refreshProfiles(): Promise<void> {
@@ -616,11 +623,14 @@ export async function renderThread(root: HTMLElement, id: string, scrollToPostId
       ])}</nav>`;
     }
 
-    let profiles = profilesFromCache([threadEvent.pubkey]);
+    const cachedCommentAuthors = eventCache.getCommentsForThread(id).map((c) => c.pubkey);
+    let profiles = new Map<string, Event>();
+    mergeProfilesFromCache([threadEvent.pubkey, ...cachedCommentAuthors], profiles);
     const comments: Event[] = [];
     const commentIds = new Set<string>();
     const bodies = new Map<string, string>();
     const bodiesPending = new Set<string>();
+    const bodiesEnriched = new Set<string>();
     let reactionsByTarget = new Map<string, Event[]>();
     let replySort: ReplySortMode = 'old';
     let streamDone = false;
@@ -702,21 +712,35 @@ export async function renderThread(root: HTMLElement, id: string, scrollToPostId
       });
     }
 
+    function paintCommentPreviews(): void {
+      for (const c of comments) {
+        if (!bodies.has(c.id)) {
+          bodies.set(c.id, renderPostBodyPreview(c.content));
+        }
+      }
+    }
+
     async function flushNewComments(): Promise<void> {
       if (gen !== threadRenderGen) return;
 
-      const needBodies = comments.filter((c) => !bodies.has(c.id) && !bodiesPending.has(c.id));
+      paintCommentPreviews();
+      renderReplyList();
+
+      const needBodies = comments.filter(
+        (c) => !bodiesEnriched.has(c.id) && !bodiesPending.has(c.id),
+      );
       if (needBodies.length > 0) {
         for (const c of needBodies) bodiesPending.add(c.id);
-        const emoji = await buildEmojiLookup(needBodies);
-        if (gen !== threadRenderGen) return;
-        const rendered = await renderPostBodies(needBodies, emoji);
+        const emoji = getEmojiResolver(needBodies);
+        const rendered = await renderPostBodies(needBodies, emoji, { cacheOnlyMentions: true });
         if (gen !== threadRenderGen) return;
         for (const c of needBodies) {
           bodiesPending.delete(c.id);
+          bodiesEnriched.add(c.id);
           const html = rendered.get(c.id);
           if (html) bodies.set(c.id, html);
         }
+        renderReplyList();
       }
 
       const needProfiles = [...new Set(comments.map((c) => c.pubkey))].filter((pk) => !profiles.has(pk));
@@ -724,19 +748,16 @@ export async function renderThread(root: HTMLElement, id: string, scrollToPostId
         const fetchedProfiles = await nostr.fetchProfiles(needProfiles);
         if (gen !== threadRenderGen) return;
         for (const [pk, profile] of fetchedProfiles) profiles.set(pk, profile);
+        renderReplyList();
       }
-
-      renderReplyList();
     }
 
     function addComment(comment: Event): void {
+      if (gen !== threadRenderGen) return;
       if (commentIds.has(comment.id)) return;
       commentIds.add(comment.id);
       comments.push(comment);
       voteTargets.set(comment.id, comment);
-      for (const [pk, profile] of profilesFromCache([comment.pubkey])) {
-        profiles.set(pk, profile);
-      }
       queueRender();
     }
 
@@ -746,20 +767,23 @@ export async function renderThread(root: HTMLElement, id: string, scrollToPostId
     }
 
     async function loadThreadOp(): Promise<void> {
-      const needProfile = !profiles.has(threadEvent.pubkey);
-      const [threadProfiles, threadEmoji] = await Promise.all([
-        needProfile ? nostr.fetchProfiles([threadEvent.pubkey]) : Promise.resolve(new Map<string, Event>()),
-        buildEmojiLookup([threadEvent]),
+      const pubkeys = [...new Set([threadEvent.pubkey, ...comments.map((c) => c.pubkey)])];
+      const missing = pubkeys.filter((pk) => !profiles.has(pk));
+      const threadEmoji = getEmojiResolver([threadEvent]);
+      const [threadProfiles, threadBodies] = await Promise.all([
+        missing.length > 0 ? nostr.fetchProfiles(missing) : Promise.resolve(new Map<string, Event>()),
+        renderPostBodies([threadEvent], threadEmoji, { cacheOnlyMentions: true }),
       ]);
       if (gen !== threadRenderGen) return;
 
       for (const [pk, profile] of threadProfiles) profiles.set(pk, profile);
-      const threadBodies = await renderPostBodies([threadEvent], threadEmoji);
-      if (gen !== threadRenderGen) return;
+      bodiesEnriched.add(threadEvent.id);
+      const opHtml = threadBodies.get(threadEvent.id);
+      if (opHtml) bodies.set(threadEvent.id, opHtml);
 
       const opArticle = main.querySelector('.post.op');
       if (opArticle) {
-        opArticle.querySelector('.post-body')!.innerHTML = threadBodies.get(threadEvent.id) ?? '';
+        opArticle.querySelector('.post-body')!.innerHTML = opHtml ?? renderPostBodyPreview(threadEvent.content);
         const head = opArticle.querySelector('.post-head');
         if (head) {
           head.outerHTML = renderPostHeader(
@@ -771,18 +795,30 @@ export async function renderThread(root: HTMLElement, id: string, scrollToPostId
       }
     }
 
-    async function loadRepliesAndFinalize(): Promise<void> {
-      nostr.primeCachedComments([id], addComment);
-      await flushNewComments();
-      if (gen !== threadRenderGen) return;
+    function setupReplyForm(): void {
+      const replyTargets: ReplyTarget[] = [
+        {
+          id: threadEvent.id,
+          pubkey: threadEvent.pubkey,
+          kind: threadEvent.kind,
+          label: shortId(threadEvent.id),
+        },
+        ...comments.map((c) => ({
+          id: c.id,
+          pubkey: c.pubkey,
+          kind: c.kind,
+          label: shortId(c.id),
+        })),
+      ];
 
-      await nostr.streamCommentsForThreads([id], addComment);
-      if (gen !== threadRenderGen) return;
-      streamDone = true;
-      comments.sort((a, b) => a.created_at - b.created_at);
-      await flushNewComments();
-      if (gen !== threadRenderGen) return;
+      replyFormHost.innerHTML = replyFormHtml();
+      bindReplyForm(main, threadEvent, replyTargets, () => {
+        navigate({ page: 'thread', id });
+      });
+      bindCopyNeventButtons(main);
+    }
 
+    async function finalizeReactions(): Promise<void> {
       const postIds = [threadEvent.id, ...comments.map((c) => c.id)];
       const ids = postIdSet();
       const reactions = await nostr.fetchReactionsForEvents(postIds);
@@ -808,37 +844,54 @@ export async function renderThread(root: HTMLElement, id: string, scrollToPostId
 
       renderReplyList();
       bindVoteButtons(main, voteTargets, reactionsByTarget, ids);
+    }
 
-      const replyTargets: ReplyTarget[] = [
-        {
-          id: threadEvent.id,
-          pubkey: threadEvent.pubkey,
-          kind: threadEvent.kind,
-          label: shortId(threadEvent.id),
-        },
-        ...comments.map((c) => ({
-          id: c.id,
-          pubkey: c.pubkey,
-          kind: c.kind,
-          label: shortId(c.id),
-        })),
-      ];
+    async function loadRepliesAndFinalize(): Promise<void> {
+      nostr.primeCachedComments([id], addComment);
+      mergeProfilesFromCache(
+        [threadEvent.pubkey, ...comments.map((c) => c.pubkey)],
+        profiles,
+      );
+      paintCommentPreviews();
+      renderReplyList();
+      setupReplyForm();
 
-      replyFormHost.innerHTML = replyFormHtml();
-      bindReplyForm(main, threadEvent, replyTargets, () => {
-        navigate({ page: 'thread', id });
-      });
-      bindCopyNeventButtons(main);
+      void flushNewComments();
+      void loadThreadOp();
+      void finalizeReactions();
 
-      if (scrollToPostId) {
-        requestAnimationFrame(() => {
-          const el = main.querySelector<HTMLElement>(`#post-${CSS.escape(scrollToPostId)}`);
-          if (!el) return;
-          el.classList.add('post-highlight');
-          el.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-          window.setTimeout(() => el.classList.remove('post-highlight'), 2500);
+      const streamCap = window.setTimeout(() => {
+        if (gen !== threadRenderGen || streamDone) return;
+        streamDone = true;
+        renderReplyList();
+      }, RELAY_QUERY_TIMEOUT_MS + 2_000);
+
+      void nostr
+        .streamCommentsForThreads([id], addComment)
+        .then(async () => {
+          if (gen !== threadRenderGen) return;
+          comments.sort((a, b) => a.created_at - b.created_at);
+          setupReplyForm();
+          await flushNewComments();
+          await finalizeReactions();
+          if (gen !== threadRenderGen) return;
+          if (scrollToPostId) {
+            requestAnimationFrame(() => {
+              const el = main.querySelector<HTMLElement>(`#post-${CSS.escape(scrollToPostId)}`);
+              if (!el) return;
+              el.classList.add('post-highlight');
+              el.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+              window.setTimeout(() => el.classList.remove('post-highlight'), 2500);
+            });
+          }
+        })
+        .catch(showThreadError)
+        .finally(() => {
+          window.clearTimeout(streamCap);
+          if (gen !== threadRenderGen) return;
+          streamDone = true;
+          renderReplyList();
         });
-      }
     }
 
     markAllReadBtn.addEventListener('click', (e) => {

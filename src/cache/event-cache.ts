@@ -287,13 +287,8 @@ export class EventCache {
   }
 
   peek(id: string): Event | undefined {
-    if (isTombstoned(id)) {
-      logCacheRead('peek', { id: id.slice(0, 8), hit: false, tombstoned: true });
-      return undefined;
-    }
-    const event = this.records.get(id)?.event;
-    logCacheRead('peek', { id: id.slice(0, 8), hit: !!event, kind: event ? kindLabel(event.kind) : null });
-    return event;
+    if (isTombstoned(id)) return undefined;
+    return this.records.get(id)?.event;
   }
 
   delete(id: string): boolean {

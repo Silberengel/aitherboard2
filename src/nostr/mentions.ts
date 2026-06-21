@@ -86,13 +86,13 @@ export function findMentionTokens(content: string): MentionToken[] {
   return deduped;
 }
 
-async function resolveHandle(handle: string): Promise<string | null> {
+async function resolveHandle(handle: string, cacheOnly = false): Promise<string | null> {
   const cacheKey = handle.toLowerCase();
   if (nip05Cache.has(cacheKey)) return nip05Cache.get(cacheKey)!;
 
   const normalized = handle.includes('@') ? handle : null;
 
-  if (normalized && nip05.isNip05(normalized)) {
+  if (normalized && nip05.isNip05(normalized) && !cacheOnly) {
     const result = await nip05.queryProfile(normalized);
     if (result?.pubkey) {
       nip05Cache.set(cacheKey, result.pubkey);
@@ -138,9 +138,9 @@ function parseProfileContent(event: Event): { name?: string; display_name?: stri
   }
 }
 
-async function resolveToken(token: MentionToken): Promise<string | null> {
+async function resolveToken(token: MentionToken, cacheOnly = false): Promise<string | null> {
   if (token.kind === 'bech32') return decodeMentionId(token.value);
-  return resolveHandle(token.value);
+  return resolveHandle(token.value, cacheOnly);
 }
 
 export interface MentionMatch {
@@ -183,11 +183,11 @@ async function labelForMention(
   return label;
 }
 
-export async function resolveMentions(content: string): Promise<MentionMatch[]> {
+export async function resolveMentions(content: string, cacheOnly = false): Promise<MentionMatch[]> {
   const tokens = findMentionTokens(content);
   if (tokens.length === 0) return [];
 
-  const pubkeys = await Promise.all(tokens.map((t) => resolveToken(t)));
+  const pubkeys = await Promise.all(tokens.map((t) => resolveToken(t, cacheOnly)));
   const resolvedPubkeys = [...new Set(pubkeys.filter((pk): pk is string => !!pk))];
   const profiles = resolvedPubkeys.length > 0 ? await nostr.fetchProfiles(resolvedPubkeys) : new Map();
 

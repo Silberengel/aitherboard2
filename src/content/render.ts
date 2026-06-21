@@ -297,13 +297,22 @@ function postProcessGreentext(html: string): string {
   });
 }
 
+/** Instant body HTML — no network, no markdown. Used for first paint. */
+export function renderPostBodyPreview(content: string): string {
+  const normalized = content.replace(/\r\n/g, '\n');
+  let html = escapeHtml(normalized);
+  html = html.replace(/^(&gt;)([^\s<].*)$/gm, '<span class="greentext">$1$2</span>');
+  return html.replace(/\n/g, '<br>');
+}
+
 export async function renderPostBody(
   content: string,
   authorPubkey: string,
   emoji: EmojiResolver,
+  opts?: { cacheOnlyMentions?: boolean },
 ): Promise<string> {
   const normalized = content.replace(/\r\n/g, '\n');
-  const mentions = await resolveMentions(normalized);
+  const mentions = await resolveMentions(normalized, opts?.cacheOnlyMentions ?? false);
   const { text, blocks } = applyPlaceholders(normalized, mentions, authorPubkey, emoji);
   const html = marked.parse(text, { async: false }) as string;
   return postProcessGreentext(restorePlaceholders(html, blocks));
@@ -312,11 +321,15 @@ export async function renderPostBody(
 export async function renderPostBodies(
   events: Event[],
   emoji: EmojiResolver,
+  opts?: { cacheOnlyMentions?: boolean },
 ): Promise<Map<string, string>> {
   const out = new Map<string, string>();
   await Promise.all(
     events.map(async (event) => {
-      out.set(event.id, await renderPostBody(event.content, event.pubkey, emoji));
+      out.set(
+        event.id,
+        await renderPostBody(event.content, event.pubkey, emoji, opts),
+      );
     }),
   );
   return out;
