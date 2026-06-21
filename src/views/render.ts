@@ -795,8 +795,10 @@ export async function renderThread(root: HTMLElement, id: string, scrollToPostId
       }
     }
 
-    function setupReplyForm(): void {
-      const replyTargets: ReplyTarget[] = [
+    let replyFormReady = false;
+
+    function buildReplyTargets(): ReplyTarget[] {
+      return [
         {
           id: threadEvent.id,
           pubkey: threadEvent.pubkey,
@@ -810,9 +812,14 @@ export async function renderThread(root: HTMLElement, id: string, scrollToPostId
           label: shortId(c.id),
         })),
       ];
+    }
+
+    function setupReplyForm(): void {
+      if (replyFormReady) return;
+      replyFormReady = true;
 
       replyFormHost.innerHTML = replyFormHtml();
-      bindReplyForm(main, threadEvent, replyTargets, () => {
+      bindReplyForm(main, threadEvent, buildReplyTargets, () => {
         navigate({ page: 'thread', id });
       });
       bindCopyNeventButtons(main);
@@ -871,7 +878,6 @@ export async function renderThread(root: HTMLElement, id: string, scrollToPostId
         .then(async () => {
           if (gen !== threadRenderGen) return;
           comments.sort((a, b) => a.created_at - b.created_at);
-          setupReplyForm();
           await flushNewComments();
           await finalizeReactions();
           if (gen !== threadRenderGen) return;

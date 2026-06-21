@@ -11,7 +11,7 @@ import {
   type NotificationItem,
 } from '../nostr/notifications';
 import { queryAgeSelectHtml, QUERY_AGE_OPTIONS } from '../nostr/query-age';
-import { publishComment } from '../nostr/publish';
+import { publishComment, buildCommentDraft } from '../nostr/publish';
 import { getActivePubkey, resolveSigningIdentity } from '../nostr/session-identity';
 import { indexReactionsByTarget, normalizeVoteContent } from '../nostr/votes';
 import { threadUrl } from '../router';
@@ -30,6 +30,8 @@ import { bindThreadInteractions } from './thread-ui';
 import { bindCopyNeventButtons, copyNeventButtonHtml } from './event-copy';
 import { bindMediaAttach, clearMediaAttach, isFormUploading, mediaAttachHtml } from './media-attach';
 import { bindMentionAutocomplete } from './mention-autocomplete';
+import { bindComposePreview, composePreviewButtonsHtml, type ComposeDraftResult } from './compose-preview';
+import { bindReplyToDelegation } from './forms';
 import { authorBadgeHtml, renderPostHeader } from './post-ui';
 
 function voteLabel(vote: Event): string {
@@ -129,6 +131,7 @@ function replyFormHtml(): string {
       </div>
       <div class="form-actions">
         <button type="submit" class="btn-primary" disabled>Post</button>
+        ${composePreviewButtonsHtml()}
         <button type="button" class="btn-clear" data-action="clear">Clear</button>
         <span class="form-status" aria-live="polite"></span>
       </div>
@@ -147,17 +150,20 @@ function bindNotificationsReply(
   const form = root.querySelector<HTMLFormElement>('#notifications-reply-form');
   if (!form) return;
 
-  const targets = new Map<string, ReplyTarget>();
-  for (const item of items) {
-    if (item.kind === 'vote') continue;
-    targets.set(item.event.id, {
-      id: item.event.id,
-      pubkey: item.event.pubkey,
-      kind: item.event.kind,
-      label: shortId(item.event.id),
-      threadId: item.threadId,
-    });
-  }
+  const getReplyTargets = (): ReplyTarget[] => {
+    const out: ReplyTarget[] = [];
+    for (const item of items) {
+      if (item.kind === 'vote') continue;
+      out.push({
+        id: item.event.id,
+        pubkey: item.event.pubkey,
+        kind: item.event.kind,
+        label: shortId(item.event.id),
+        threadId: item.threadId,
+      });
+    }
+    return out;
+  };
 
   let replyTarget: ReplyTarget | null = null;
   const labelEl = form.querySelector('#notifications-reply-label')!;
@@ -171,11 +177,59 @@ function bindNotificationsReply(
     submitBtn.disabled = !target;
   };
 
+  bindReplyToDelegation(
+    root,
+    () => root.querySelector('#notifications-reply-form'),
+    getReplyTargets,
+    (target, replyForm) => {
+      setReplyTarget(target);
+      replyForm.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      replyForm.querySelector('textarea')?.focus();
+    },
+  );
+
+  if (form.dataset.notificationsReplyBound === '1') return;
+  form.dataset.notificationsReplyBound = '1';
+
   bindMediaAttach(form, '[name="content"]', (msg, isError) => {
     statusEl.textContent = msg;
     statusEl.classList.toggle('error', isError);
   });
   bindMentionAutocomplete(form.querySelector('textarea')!);
+
+  const setStatus = (message: string, isError = false): void => {
+    statusEl.textContent = message;
+    statusEl.classList.toggle('error', isError);
+  };
+
+  bindComposePreview(
+    form,
+    async (): Promise<ComposeDraftResult> => {
+      if (isFormUploading(form)) {
+        return { ok: false, message: 'Wait for uploads to finish' };
+      }
+
+      const content = (form.querySelector('[name="content"]') as HTMLTextAreaElement).value.trim();
+      if (!content) return { ok: false, message: 'Enter a comment' };
+      if (!replyTarget) return { ok: false, message: 'Select a post to reply to first' };
+
+      const thread = threads.get(replyTarget.threadId);
+      if (!thread) return { ok: false, message: 'Thread not found' };
+
+      const includeClientTag =
+        (form.querySelector('[name="includeClientTag"]') as HTMLInputElement)?.checked ?? false;
+      saveClientTagPreference(includeClientTag);
+
+      const parent =
+        replyTarget.id !== thread.id
+          ? { id: replyTarget.id, pubkey: replyTarget.pubkey, kind: replyTarget.kind }
+          : undefined;
+
+      const template = await buildCommentDraft({ thread, parent, content, includeClientTag });
+      return { ok: true, template };
+    },
+    setStatus,
+  );
 
   form.querySelector('[data-action="clear-reply-target"]')?.addEventListener('click', () => {
     setReplyTarget(null);
@@ -186,18 +240,6 @@ function bindNotificationsReply(
     (form.querySelector('textarea') as HTMLTextAreaElement).value = '';
     clearMediaAttach(form);
     statusEl.textContent = '';
-  });
-
-  root.querySelectorAll<HTMLButtonElement>('.post-id[data-reply-to]').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      const id = btn.dataset.replyTo;
-      if (!id) return;
-      const target = targets.get(id);
-      if (!target) return;
-      setReplyTarget(target);
-      form.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-      form.querySelector('textarea')?.focus();
-    });
   });
 
   form.addEventListener('submit', (e) => {

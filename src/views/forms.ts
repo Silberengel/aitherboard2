@@ -1,4 +1,4 @@
-import { publishComment, publishThread } from '../nostr/publish';
+import { publishComment, publishThread, buildThreadDraft, buildCommentDraft } from '../nostr/publish';
 import { ensureMuteList } from '../nostr/mute-list';
 import { syncBoardDeletionsOnLogin } from '../nostr/deletions';
 import {
@@ -17,6 +17,11 @@ import {
 } from '../types';
 import { bindMediaAttach, clearMediaAttach, isFormUploading, mediaAttachHtml } from './media-attach';
 import { bindMentionAutocomplete } from './mention-autocomplete';
+import {
+  bindComposePreview,
+  composePreviewButtonsHtml,
+  type ComposeDraftResult,
+} from './compose-preview';
 
 function clientTagToggleHtml(checked: boolean): string {
   return `
@@ -88,6 +93,7 @@ export function newTopicThreadFormHtml(): string {
       ${clientTagToggleHtml(includeClient)}
       <div class="form-actions">
         <button type="submit" class="btn-primary">Post</button>
+        ${composePreviewButtonsHtml()}
         <button type="button" class="btn-clear" data-action="clear">Clear</button>
         <button type="button" class="btn-cancel" data-action="cancel">Cancel</button>
         <span class="form-status" aria-live="polite"></span>
@@ -114,6 +120,7 @@ export function newThreadFormHtml(board: string): string {
       ${clientTagToggleHtml(includeClient)}
       <div class="form-actions">
         <button type="submit" class="btn-primary">Post</button>
+        ${composePreviewButtonsHtml()}
         <button type="button" class="btn-clear" data-action="clear">Clear</button>
         <button type="button" class="btn-cancel" data-action="cancel">Cancel</button>
         <span class="form-status" aria-live="polite"></span>
@@ -140,6 +147,7 @@ export function replyFormHtml(): string {
       ${clientTagToggleHtml(includeClient)}
       <div class="form-actions">
         <button type="submit" class="btn-primary">Post</button>
+        ${composePreviewButtonsHtml()}
         <button type="button" class="btn-clear" data-action="clear">Clear</button>
         <span class="form-status" aria-live="polite"></span>
       </div>
@@ -148,6 +156,52 @@ export function replyFormHtml(): string {
 }
 
 export type ReplyTarget = { id: string; pubkey: string; kind: number; label: string };
+
+type ReplyDelegationState<T extends { id: string }> = {
+  getForm: () => HTMLFormElement | null;
+  getReplyTargets: () => T[];
+  onSelect: (target: T, form: HTMLFormElement) => void;
+};
+
+const replyDelegationState = new WeakMap<ParentNode, ReplyDelegationState<{ id: string }>>();
+
+/** Delegated click handler — survives reply list re-renders. */
+export function bindReplyToDelegation<T extends { id: string }>(
+  root: ParentNode,
+  getForm: () => HTMLFormElement | null,
+  getReplyTargets: () => T[],
+  onSelect: (target: T, form: HTMLFormElement) => void,
+): void {
+  replyDelegationState.set(root, {
+    getForm,
+    getReplyTargets: getReplyTargets as () => { id: string }[],
+    onSelect: onSelect as (target: { id: string }, form: HTMLFormElement) => void,
+  });
+
+  const host = root as HTMLElement;
+  if (host.dataset.replyToDelegation === '1') return;
+  host.dataset.replyToDelegation = '1';
+
+  host.addEventListener('click', (e) => {
+    const state = replyDelegationState.get(root);
+    if (!state) return;
+
+    const btn = (e.target as Element).closest<HTMLButtonElement>('.post-id[data-reply-to]');
+    if (!btn || !host.contains(btn)) return;
+
+    const form = state.getForm();
+    if (!form) return;
+
+    const id = btn.dataset.replyTo;
+    if (!id) return;
+
+    const target = state.getReplyTargets().find((t) => t.id === id);
+    if (!target) return;
+
+    e.preventDefault();
+    state.onSelect(target, form);
+  });
+}
 
 function updateReplyTargetUi(form: HTMLFormElement, target: ReplyTarget | null): void {
   const context = form.querySelector<HTMLElement>('#reply-context');
@@ -226,6 +280,46 @@ function bindComposeTextarea(form: HTMLFormElement): void {
   if (textarea) bindMentionAutocomplete(textarea);
 }
 
+async function threadDraftFromForm(form: HTMLFormElement, board: string): Promise<ComposeDraftResult> {
+  if (isFormUploading(form)) {
+    return { ok: false, message: 'Wait for uploads to finish' };
+  }
+
+  const boardInput = form.querySelector<HTMLInputElement>('[name="board"]');
+  const resolvedBoard = normalizeBoardTag(boardInput?.value.trim() || board);
+  const title = (form.querySelector('[name="title"]') as HTMLInputElement)?.value.trim() ?? '';
+  const content = (form.querySelector('[name="content"]') as HTMLTextAreaElement).value.trim();
+
+  if (!resolvedBoard) return { ok: false, message: 'Enter a board name' };
+  if (!title) return { ok: false, message: 'Enter a subject' };
+
+  const includeClientTag = readIncludeClientTag(form);
+  const template = await buildThreadDraft({ board: resolvedBoard, title, content, includeClientTag });
+  return { ok: true, template, title };
+}
+
+async function replyDraftFromForm(
+  form: HTMLFormElement,
+  thread: { id: string; pubkey: string; kind: number },
+  replyTarget: ReplyTarget | null,
+): Promise<ComposeDraftResult> {
+  if (isFormUploading(form)) {
+    return { ok: false, message: 'Wait for uploads to finish' };
+  }
+
+  const content = (form.querySelector('[name="content"]') as HTMLTextAreaElement).value.trim();
+  if (!content) return { ok: false, message: 'Enter a comment' };
+
+  const includeClientTag = readIncludeClientTag(form);
+  const parent =
+    replyTarget && replyTarget.id !== thread.id
+      ? { id: replyTarget.id, pubkey: replyTarget.pubkey, kind: replyTarget.kind }
+      : undefined;
+
+  const template = await buildCommentDraft({ thread, parent, content, includeClientTag });
+  return { ok: true, template };
+}
+
 export function bindNewThreadForm(
   root: ParentNode,
   board: string,
@@ -240,6 +334,9 @@ export function bindNewThreadForm(
   bindClearButton(form);
   bindComposeTextarea(form);
   bindExtensionIdentityRefresh(form);
+  bindComposePreview(form, () => threadDraftFromForm(form, board), (msg, isError) =>
+    setFormStatus(form, msg, isError),
+  );
 
   form.querySelector('[data-action="cancel"]')?.addEventListener('click', () => {
     onCancel?.();
@@ -286,16 +383,11 @@ export function bindNewThreadForm(
 export function bindReplyForm(
   root: ParentNode,
   thread: { id: string; pubkey: string; kind: number },
-  replyTargets: ReplyTarget[],
+  getReplyTargets: () => ReplyTarget[],
   onSuccess: () => void,
 ): void {
   const form = root.querySelector<HTMLFormElement>('#reply-form');
   if (!form) return;
-
-  const targets = new Map<string, ReplyTarget>();
-  for (const target of replyTargets) {
-    targets.set(target.id, target);
-  }
 
   let replyTarget: ReplyTarget | null = null;
 
@@ -304,26 +396,28 @@ export function bindReplyForm(
     updateReplyTargetUi(form, target);
   };
 
+  bindReplyToDelegation(root, () => root.querySelector('#reply-form'), getReplyTargets, (target, replyForm) => {
+    setReplyTarget(target);
+    replyForm.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    replyForm.querySelector<HTMLTextAreaElement>('[name="content"]')?.focus();
+  });
+
+  if (form.dataset.replyFormBound === '1') return;
+  form.dataset.replyFormBound = '1';
+
   bindClientTagToggle(form);
   bindMediaAttach(form, '[name="content"]', (msg, isError) => setFormStatus(form, msg, isError));
   bindClearButton(form, { clearTitle: false });
   bindComposeTextarea(form);
   bindExtensionIdentityRefresh(form);
+  bindComposePreview(
+    form,
+    () => replyDraftFromForm(form, thread, replyTarget),
+    (msg, isError) => setFormStatus(form, msg, isError),
+  );
 
   form.querySelector('[data-action="clear-reply-target"]')?.addEventListener('click', () => {
     setReplyTarget(null);
-  });
-
-  root.querySelectorAll<HTMLButtonElement>('.post-id[data-reply-to]').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      const id = btn.dataset.replyTo;
-      if (!id) return;
-      const target = targets.get(id);
-      if (!target) return;
-      setReplyTarget(target);
-      form.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-      form.querySelector<HTMLTextAreaElement>('[name="content"]')?.focus();
-    });
   });
 
   form.addEventListener('submit', (e) => {

@@ -37,13 +37,13 @@ async function contentMentionTags(content: string): Promise<string[][]> {
   return mentionTags(pubkeys, relayHint);
 }
 
-export async function publishThread(opts: {
+async function buildThreadTemplate(opts: {
   board: string;
   title: string;
   content: string;
   includeClientTag?: boolean;
-}): Promise<Event> {
-  const template: EventTemplate = {
+}): Promise<EventTemplate> {
+  return {
     kind: KIND.THREAD,
     created_at: Math.floor(Date.now() / 1000),
     tags: [
@@ -54,6 +54,65 @@ export async function publishThread(opts: {
     ],
     content: opts.content,
   };
+}
+
+async function buildCommentTemplate(opts: {
+  thread: { id: string; pubkey: string; kind: number };
+  parent?: { id: string; pubkey: string; kind: number };
+  content: string;
+  includeClientTag?: boolean;
+}): Promise<EventTemplate> {
+  const relays = await getWriteRelays();
+  const relayHint = relays[0] ?? '';
+
+  const tags: string[][] = [
+    ['K', String(opts.thread.kind)],
+    ['E', opts.thread.id, relayHint, opts.thread.pubkey],
+    ['P', opts.thread.pubkey, relayHint],
+  ];
+
+  if (opts.parent && opts.parent.id !== opts.thread.id) {
+    tags.push(['e', opts.parent.id, relayHint, opts.parent.pubkey]);
+    tags.push(['k', String(opts.parent.kind)]);
+    tags.push(['p', opts.parent.pubkey, relayHint]);
+  }
+
+  tags.push(...(await contentMentionTags(opts.content)));
+  tags.push(...clientTags(opts.includeClientTag ?? false));
+
+  return {
+    kind: KIND.COMMENT,
+    created_at: Math.floor(Date.now() / 1000),
+    tags,
+    content: opts.content,
+  };
+}
+
+export async function buildThreadDraft(opts: {
+  board: string;
+  title: string;
+  content: string;
+  includeClientTag?: boolean;
+}): Promise<EventTemplate> {
+  return buildThreadTemplate(opts);
+}
+
+export async function buildCommentDraft(opts: {
+  thread: { id: string; pubkey: string; kind: number };
+  parent?: { id: string; pubkey: string; kind: number };
+  content: string;
+  includeClientTag?: boolean;
+}): Promise<EventTemplate> {
+  return buildCommentTemplate(opts);
+}
+
+export async function publishThread(opts: {
+  board: string;
+  title: string;
+  content: string;
+  includeClientTag?: boolean;
+}): Promise<Event> {
+  const template = await buildThreadTemplate(opts);
   const signed = await signEvent(template);
   await publishEvent(signed);
   return signed;
@@ -73,30 +132,7 @@ export async function publishComment(opts: {
     extraInboxes.push(...(await fetchRecipientInbox(opts.parent.pubkey)));
   }
 
-  const relays = await getWriteRelays(extraInboxes);
-  const relayHint = relays[0] ?? '';
-
-  const tags: string[][] = [
-    ['K', String(opts.thread.kind)],
-    ['E', opts.thread.id, relayHint, opts.thread.pubkey],
-    ['P', opts.thread.pubkey, relayHint],
-  ];
-
-  if (opts.parent && opts.parent.id !== opts.thread.id) {
-    tags.push(['e', opts.parent.id, relayHint, opts.parent.pubkey]);
-    tags.push(['k', String(opts.parent.kind)]);
-    tags.push(['p', opts.parent.pubkey, relayHint]);
-  }
-
-  tags.push(...(await contentMentionTags(opts.content)));
-  tags.push(...clientTags(opts.includeClientTag ?? false));
-
-  const template: EventTemplate = {
-    kind: KIND.COMMENT,
-    created_at: Math.floor(Date.now() / 1000),
-    tags,
-    content: opts.content,
-  };
+  const template = await buildCommentTemplate(opts);
   const signed = await signEvent(template);
   await publishEvent(signed, extraInboxes);
   return signed;
