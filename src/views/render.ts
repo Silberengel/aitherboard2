@@ -689,7 +689,7 @@ export async function renderThread(root: HTMLElement, id: string, scrollToPostId
       renderQueued = true;
       requestAnimationFrame(() => {
         renderQueued = false;
-        void flushNewComments();
+        void flushNewComments().catch(showThreadError);
       });
     }
 
@@ -731,34 +731,19 @@ export async function renderThread(root: HTMLElement, id: string, scrollToPostId
       queueRender();
     }
 
-    markAllReadBtn.addEventListener('click', (e) => {
-      e.preventDefault();
-      markAllRead();
-      renderReplyList();
-    });
+    function showThreadError(err: unknown): void {
+      if (gen !== threadRenderGen) return;
+      main.innerHTML = `<p class="error">Failed to load: ${escapeHtml(String(err))}</p>`;
+    }
 
-    oldReplyBtn.addEventListener('click', (e) => {
-      e.preventDefault();
-      if (replySort === 'old') return;
-      replySort = 'old';
-      renderReplyList();
-    });
-
-    topReplyBtn.addEventListener('click', (e) => {
-      e.preventDefault();
-      if (replySort === 'top') return;
-      replySort = 'top';
-      renderReplyList();
-    });
-
-    void (async () => {
+    async function loadThreadOp(): Promise<void> {
       const [threadProfiles, threadEmoji] = await Promise.all([
         nostr.fetchProfiles([thread.pubkey]),
         buildEmojiLookup([thread]),
       ]);
       if (gen !== threadRenderGen) return;
 
-      profiles = threadProfiles;
+      for (const [pk, profile] of threadProfiles) profiles.set(pk, profile);
       const threadBodies = await renderPostBodies([thread], threadEmoji);
       if (gen !== threadRenderGen) return;
 
@@ -774,9 +759,10 @@ export async function renderThread(root: HTMLElement, id: string, scrollToPostId
           );
         }
       }
-    })();
+    }
 
-    void nostr.streamCommentsForThreads([id], addComment).then(async () => {
+    async function loadRepliesAndFinalize(): Promise<void> {
+      await nostr.streamCommentsForThreads([id], addComment);
       if (gen !== threadRenderGen) return;
       streamDone = true;
       comments.sort((a, b) => a.created_at - b.created_at);
@@ -839,7 +825,30 @@ export async function renderThread(root: HTMLElement, id: string, scrollToPostId
           window.setTimeout(() => el.classList.remove('post-highlight'), 2500);
         });
       }
+    }
+
+    markAllReadBtn.addEventListener('click', (e) => {
+      e.preventDefault();
+      markAllRead();
+      renderReplyList();
     });
+
+    oldReplyBtn.addEventListener('click', (e) => {
+      e.preventDefault();
+      if (replySort === 'old') return;
+      replySort = 'old';
+      renderReplyList();
+    });
+
+    topReplyBtn.addEventListener('click', (e) => {
+      e.preventDefault();
+      if (replySort === 'top') return;
+      replySort = 'top';
+      renderReplyList();
+    });
+
+    void loadThreadOp().catch(showThreadError);
+    void loadRepliesAndFinalize().catch(showThreadError);
   } catch (err) {
     if (gen !== threadRenderGen) return;
     main.innerHTML = `<p class="error">Failed to load: ${escapeHtml(String(err))}</p>`;

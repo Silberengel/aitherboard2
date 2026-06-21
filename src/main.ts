@@ -65,7 +65,6 @@ async function initSession(): Promise<void> {
   }
   await ensureMuteList();
   void updateSiteBannerIdentity();
-  void render();
 }
 
 async function boot(): Promise<void> {
@@ -78,8 +77,8 @@ async function boot(): Promise<void> {
 
   await eventCache.whenReady();
   purgeTombstonedFromCache();
-  void render();
-  void initSession();
+  await initSession();
+  await render();
 }
 
 void boot();
