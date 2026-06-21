@@ -64,7 +64,7 @@ async function fetchMuteListEvent(pubkey: string): Promise<Event | null> {
           authors: [pubkey],
           limit: 3,
         },
-        { maxWait: 5000 },
+        { maxWait: 10_000 },
       ),
     );
     if (events.length === 0) return null;

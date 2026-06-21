@@ -54,9 +54,7 @@ function syncReadState(): void {
   initReadStateForPubkey(getActivePubkey());
 }
 
-async function boot(): Promise<void> {
-  initMediaPlayer();
-  initSiteBannerIdentity();
+async function initSession(): Promise<void> {
   await resolveSigningIdentity();
   syncReadState();
   onIdentityChange(syncReadState);
@@ -66,14 +64,22 @@ async function boot(): Promise<void> {
     await syncBoardDeletionsOnLogin();
   }
   await ensureMuteList();
-  await eventCache.whenReady();
-  purgeTombstonedFromCache();
+  void updateSiteBannerIdentity();
+  void render();
+}
+
+async function boot(): Promise<void> {
+  initMediaPlayer();
+  initSiteBannerIdentity();
   updateSiteFooter();
-  await updateSiteBannerIdentity();
   onRouteChange(() => {
     void render();
   });
-  await render();
+
+  await eventCache.whenReady();
+  purgeTombstonedFromCache();
+  void render();
+  void initSession();
 }
 
 void boot();

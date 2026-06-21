@@ -10,11 +10,11 @@ import { ensureMuteList, filterMutedEvents, type MuteList } from './mute-list';
 import { boardTagVariants, eventHasBoardTag, queryCacheForFilter, queryCachedCommentsForTargets } from './filter-match';
 import { relayQueryQueue } from './relay-queue';
 import { getReadRelays } from './relays';
+import { queryDeadline, RELAY_QUERY_TIMEOUT_MS, streamRelayQuery } from './relay-stream';
 import { eventCache } from '../cache/event-cache';
 import { KIND, loadSettings, normalizeBoardTag, type ThreadStats } from '../types';
 import { normalizeVoteContent, reactionTargetId } from './votes';
 
-const RELAY_QUERY_MS = 5000;
 const COMMENT_CHUNK = 15;
 const REACTION_CHUNK = 15;
 
@@ -129,7 +129,7 @@ class NostrClient {
     const work = (async () => {
       const relays = await getReadRelays();
       return relayQueryQueue.run(() =>
-        this.pool.querySync(relays, filter, { maxWait: RELAY_QUERY_MS }),
+        this.pool.querySync(relays, filter, { maxWait: RELAY_QUERY_TIMEOUT_MS }),
       );
     })();
 
@@ -199,6 +199,13 @@ class NostrClient {
     const cached = eventCache.peek(threadId);
     const cachedThread = cached?.kind === KIND.THREAD ? cached : undefined;
 
+    void this.refreshThreadFromRelays(threadId);
+
+    if (cachedThread) return cachedThread;
+    return this.refreshThreadFromRelays(threadId);
+  }
+
+  private async refreshThreadFromRelays(threadId: string): Promise<Event | null> {
     let batch = await this.fetchFromRelays([
       { ids: [threadId], kinds: [KIND.THREAD], limit: 1 },
     ]);
@@ -206,7 +213,7 @@ class NostrClient {
       batch = await this.fetchFromRelays([{ ids: [threadId], limit: 1 }]);
     }
 
-    const event = batch[0] ?? cachedThread ?? null;
+    const event = batch[0] ?? null;
     if (!event || event.kind !== KIND.THREAD) return null;
 
     eventCache.put(event);
@@ -218,11 +225,32 @@ class NostrClient {
     limit = 100,
     opts?: { since?: number },
   ): Promise<Event[]> {
+    return this.streamBoardThreads(board, undefined, limit, opts);
+  }
+
+  /** Stream board threads as they arrive from relays. */
+  async streamBoardThreads(
+    board: string,
+    onEvent?: (event: Event) => void,
+    limit = 100,
+    opts?: { since?: number },
+  ): Promise<Event[]> {
     await eventCache.whenReady();
 
     const boardNorm = normalizeBoardTag(board);
     const tags = boardTagVariants(boardNorm);
     const byId = new Map<string, Event>();
+    const mutes = await this.getMuteList();
+    const deadline = queryDeadline();
+
+    const emit = (event: Event): void => {
+      if (!eventHasBoardTag(event, boardNorm)) return;
+      if (opts?.since != null && event.created_at < opts.since) return;
+      if (filterMutedEvents([event], mutes).length === 0) return;
+      if (byId.has(event.id)) return;
+      byId.set(event.id, event);
+      onEvent?.(event);
+    };
 
     for (const tag of tags) {
       const filter: Filter = {
@@ -231,28 +259,44 @@ class NostrClient {
         limit,
         ...(opts?.since != null ? { since: opts.since } : {}),
       };
-      for (const e of queryCacheForFilter(filter)) byId.set(e.id, e);
-      const fresh = await this.fetchFromRelays([filter]);
-      for (const e of fresh) byId.set(e.id, e);
+      for (const e of queryCacheForFilter(filter)) emit(e);
+    }
+
+    for (const tag of tags) {
+      if (deadline.expired()) break;
+      const filter: Filter = {
+        kinds: [KIND.THREAD],
+        '#t': [tag],
+        limit,
+        ...(opts?.since != null ? { since: opts.since } : {}),
+      };
+      await streamRelayQuery(
+        this.pool,
+        filter,
+        (event) => {
+          eventCache.put(event);
+          emit(event);
+        },
+        { timeoutMs: deadline.remaining() },
+      );
     }
 
     eventCache.putMany([...byId.values()]);
 
-    let merged = [...byId.values()]
-      .filter((e) => eventHasBoardTag(e, boardNorm))
-      .sort((a, b) => b.created_at - a.created_at);
-    if (opts?.since != null) merged = merged.filter((e) => e.created_at >= opts.since!);
-    return this.applyMuteFilter(merged.slice(0, limit));
+    return [...byId.values()]
+      .sort((a, b) => b.created_at - a.created_at)
+      .slice(0, limit);
   }
 
   async fetchComments(threadId: string): Promise<Event[]> {
-    return this.fetchCommentsForThreads([threadId]);
+    return this.streamCommentsForThreads([threadId]);
   }
 
-  /** Batch-fetch comments for many threads (few relay REQs instead of one per thread). */
-  async fetchCommentsForThreads(
+  /** Stream comments as they arrive; resolves when relays finish or the global timeout elapses. */
+  async streamCommentsForThreads(
     threadIds: string[],
-    opts?: { since?: number; forceRelay?: boolean },
+    onEvent?: (event: Event) => void,
+    opts?: { since?: number },
   ): Promise<Event[]> {
     await eventCache.whenReady();
 
@@ -260,28 +304,51 @@ class NostrClient {
     if (ids.length === 0) return [];
 
     const byId = new Map<string, Event>();
+    const mutes = await this.getMuteList();
+    const deadline = queryDeadline();
+
+    const emit = (event: Event): void => {
+      if (byId.has(event.id)) return;
+      if (filterMutedEvents([event], mutes).length === 0) return;
+      byId.set(event.id, event);
+      onEvent?.(event);
+    };
+
     for (const id of ids) {
       for (const c of eventCache.getCommentsForThread(id)) {
         if (opts?.since != null && c.created_at < opts.since) continue;
-        byId.set(c.id, c);
+        emit(c);
       }
     }
 
     for (const chunk of chunkIds(ids, COMMENT_CHUNK)) {
-      const batch = await this.fetchFromRelays([
+      if (deadline.expired()) break;
+      await streamRelayQuery(
+        this.pool,
         {
           kinds: [KIND.COMMENT],
           '#E': chunk,
           limit: 500,
           ...(opts?.since != null ? { since: opts.since } : {}),
         },
-      ]);
-      for (const e of batch) byId.set(e.id, e);
+        (event) => {
+          eventCache.put(event);
+          emit(event);
+        },
+        { timeoutMs: deadline.remaining() },
+      );
     }
-    eventCache.putMany([...byId.values()]);
 
-    const merged = [...byId.values()].sort((a, b) => a.created_at - b.created_at);
-    return this.applyMuteFilter(merged);
+    eventCache.putMany([...byId.values()]);
+    return [...byId.values()].sort((a, b) => a.created_at - b.created_at);
+  }
+
+  /** Batch-fetch comments for many threads (few relay REQs instead of one per thread). */
+  async fetchCommentsForThreads(
+    threadIds: string[],
+    opts?: { since?: number; forceRelay?: boolean },
+  ): Promise<Event[]> {
+    return this.streamCommentsForThreads(threadIds, undefined, opts);
   }
 
   /** Comments replying to specific post IDs (via #e tags). */
@@ -376,7 +443,39 @@ class NostrClient {
     return map;
   }
 
+  /** Board tags from cached threads only — instant first paint. */
+  getCachedBoardTags(limit = 200, since?: number): string[] {
+    const filter: Filter = {
+      kinds: [KIND.THREAD],
+      limit,
+      ...(since != null ? { since } : {}),
+    };
+    return this.boardTagsFromEvents(queryCacheForFilter(filter));
+  }
+
+  private boardTagsFromEvents(events: Event[]): string[] {
+    const counts = new Map<string, number>();
+    for (const e of events) {
+      for (const t of e.tags) {
+        if (t[0] !== 't' || !t[1]) continue;
+        counts.set(normalizeBoardTag(t[1]), (counts.get(normalizeBoardTag(t[1])) ?? 0) + 1);
+      }
+    }
+    return [...counts.entries()]
+      .sort((a, b) => b[1] - a[1])
+      .map(([tag]) => tag);
+  }
+
   async discoverBoards(limit = 200, opts?: { since?: number }): Promise<string[]> {
+    return this.streamDiscoverBoards(undefined, limit, opts);
+  }
+
+  /** Stream board discovery — calls onTags whenever the board list changes. */
+  async streamDiscoverBoards(
+    onTags?: (tags: string[]) => void,
+    limit = 200,
+    opts?: { since?: number },
+  ): Promise<string[]> {
     await eventCache.whenReady();
 
     const filter: Filter = {
@@ -384,24 +483,46 @@ class NostrClient {
       limit,
       ...(opts?.since != null ? { since: opts.since } : {}),
     };
-    const cached = queryCacheForFilter(filter);
-    const fresh = await this.fetchFromRelays([filter]);
-    eventCache.putMany(fresh);
-
-    const counts = new Map<string, number>();
     const mutes = await this.getMuteList();
-    const byId = new Map<string, Event>();
-    for (const e of [...cached, ...fresh]) byId.set(e.id, e);
-    for (const e of filterMutedEvents([...byId.values()], mutes)) {
-      for (const t of e.tags) {
+    const counts = new Map<string, number>();
+    const events = new Map<string, Event>();
+    const deadline = queryDeadline();
+
+    const publishTags = (): string[] => {
+      const tags = [...counts.entries()]
+        .sort((a, b) => b[1] - a[1])
+        .map(([tag]) => tag);
+      onTags?.(tags);
+      return tags;
+    };
+
+    const addThread = (event: Event): void => {
+      if (events.has(event.id)) return;
+      if (filterMutedEvents([event], mutes).length === 0) return;
+      events.set(event.id, event);
+      for (const t of event.tags) {
         if (t[0] !== 't' || !t[1]) continue;
-        counts.set(normalizeBoardTag(t[1]), (counts.get(normalizeBoardTag(t[1])) ?? 0) + 1);
+        const tag = normalizeBoardTag(t[1]);
+        counts.set(tag, (counts.get(tag) ?? 0) + 1);
       }
+      publishTags();
+    };
+
+    for (const e of queryCacheForFilter(filter)) addThread(e);
+
+    if (!deadline.expired()) {
+      await streamRelayQuery(
+        this.pool,
+        filter,
+        (event) => {
+          addThread(event);
+        },
+        { timeoutMs: deadline.remaining() },
+      );
     }
 
-    return [...counts.entries()]
-      .sort((a, b) => b[1] - a[1])
-      .map(([tag]) => tag);
+    if (events.size > 0) eventCache.putMany([...events.values()]);
+    return publishTags();
   }
 
   computeThreadStats(

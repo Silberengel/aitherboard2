@@ -39,8 +39,9 @@ export const DEFAULT_RELAYS = [
   'wss://relay.damus.io',
   'wss://nos.lol',
   'wss://nostr.mom',
-  'wss://relay.primal.net',
-  'wss://thecitadel.nostr1.com'
+  'wss://nostr.land',
+  'wss://thecitadel.nostr1.com',
+  'wss://nostr21.com'
 ];
 
 export const DEFAULT_MEDIA_UPLOAD_SERVER = 'https://nostr.build';

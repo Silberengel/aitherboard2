@@ -110,6 +110,7 @@ function boardCountLabel(filtered: number, total: number, query: string): string
 
 let homeRenderGen = 0;
 let boardRenderGen = 0;
+let threadRenderGen = 0;
 
 export async function renderHome(root: HTMLElement): Promise<void> {
   const gen = ++homeRenderGen;
@@ -214,23 +215,41 @@ export async function renderHome(root: HTMLElement): Promise<void> {
 
   async function loadBoards(nextAge: QueryAge): Promise<void> {
     age = nextAge;
-    countEl.textContent = 'Loading…';
-    listHost.innerHTML = '<p class="muted">Loading boards…</p>';
+    const since = sinceForAge(age);
 
-    try {
-      await eventCache.whenReady();
-      const since = sinceForAge(age);
-      const boards = await nostr.discoverBoards(200, { since });
-      if (gen !== homeRenderGen) return;
+    await eventCache.whenReady();
+    if (gen !== homeRenderGen) return;
 
-      boardEntries = orderBoardTags(boards).map((tag) => ({
+    const cachedTags = nostr.getCachedBoardTags(200, since);
+    if (cachedTags.length > 0) {
+      boardEntries = orderBoardTags(cachedTags).map((tag) => ({
         tag,
         description: boardDescription(tag),
       }));
       renderBoardList();
+    } else {
+      countEl.textContent = 'Loading…';
+      listHost.innerHTML = '<p class="muted">Loading boards…</p>';
+    }
+
+    try {
+      await nostr.streamDiscoverBoards(
+        (tags) => {
+          if (gen !== homeRenderGen) return;
+          boardEntries = orderBoardTags(tags).map((tag) => ({
+            tag,
+            description: boardDescription(tag),
+          }));
+          renderBoardList();
+        },
+        200,
+        { since },
+      );
     } catch (err) {
       if (gen !== homeRenderGen) return;
-      listHost.innerHTML = `<p class="error">Failed to load: ${escapeHtml(String(err))}</p>`;
+      if (boardEntries.length === 0) {
+        listHost.innerHTML = `<p class="error">Failed to load: ${escapeHtml(String(err))}</p>`;
+      }
     }
   }
 
@@ -501,7 +520,6 @@ export async function renderBoard(root: HTMLElement, tag: string): Promise<void>
     bumpStatsLoaded = false;
     voteScoresLoaded = false;
     const since = sinceForAge(age);
-    listEl.innerHTML = '<p class="muted">Loading threads…</p>';
 
     await eventCache.whenReady();
     if (gen !== boardRenderGen) return;
@@ -513,17 +531,37 @@ export async function renderBoard(root: HTMLElement, tag: string): Promise<void>
       applyCachedProfiles();
       renderList();
       void refreshProfiles();
+    } else {
+      listEl.innerHTML = '<p class="muted">Loading threads…</p>';
     }
 
-    threads = await nostr.fetchBoardThreads(tag, 100, { since });
-    if (gen !== boardRenderGen) return;
+    const byId = new Map<string, Event>();
+    for (const t of threads) byId.set(t.id, t);
 
-    applyCachedBumpStats();
-    applyCachedVoteScores();
-    applyCachedProfiles();
-    renderList();
-    void refreshProfiles();
-    if (sort === 'bump') void refreshBumpStats();
+    try {
+      await nostr.streamBoardThreads(
+        tag,
+        (event) => {
+          if (gen !== boardRenderGen) return;
+          byId.set(event.id, event);
+          threads = threadsSince([...byId.values()], since).sort((a, b) => b.created_at - a.created_at);
+          applyCachedBumpStats();
+          applyCachedVoteScores();
+          applyCachedProfiles();
+          renderList();
+        },
+        100,
+        { since },
+      );
+      if (gen !== boardRenderGen) return;
+      void refreshProfiles();
+      if (sort === 'bump') void refreshBumpStats();
+    } catch (err) {
+      if (gen !== boardRenderGen) return;
+      if (threads.length === 0) {
+        listEl.innerHTML = `<p class="error">Failed to load: ${escapeHtml(String(err))}</p>`;
+      }
+    }
   }
 
   ageSelect.addEventListener('change', () => {
@@ -537,6 +575,7 @@ export async function renderBoard(root: HTMLElement, tag: string): Promise<void>
 }
 
 export async function renderThread(root: HTMLElement, id: string, scrollToPostId?: string): Promise<void> {
+  const gen = ++threadRenderGen;
   root.innerHTML = `
     <header class="site-header compact">
       <h1><a href="#/">aitherboard</a></h1>
@@ -547,41 +586,19 @@ export async function renderThread(root: HTMLElement, id: string, scrollToPostId
   const main = root.querySelector('main')!;
 
   try {
-    const thread = await nostr.fetchThread(id);
-    if (!thread) {
+    await eventCache.whenReady();
+    if (gen !== threadRenderGen) return;
+
+    const fetched = await nostr.fetchThread(id);
+    if (gen !== threadRenderGen) return;
+    if (!fetched) {
       main.innerHTML = '<p class="error">Thread not found.</p>';
       return;
     }
 
+    const thread = fetched;
     const board = boardTag(thread);
-    const comments = await nostr.fetchComments(id);
-    const postIds = [thread.id, ...comments.map((c) => c.id)];
-    const postIdSet = new Set(postIds);
     const viewerPubkey = getActivePubkey();
-    const pubkeys = [thread.pubkey, ...comments.map((c) => c.pubkey)];
-
-    const [reactions, profiles, emoji] = await Promise.all([
-      nostr.fetchReactionsForEvents(postIds),
-      nostr.fetchProfiles(pubkeys),
-      buildEmojiLookup([thread, ...comments]),
-    ]);
-    const reactionsByTarget = indexReactionsByTarget(reactions, postIdSet);
-    const bodies = await renderPostBodies([thread, ...comments], emoji);
-
-    const replyTargets: ReplyTarget[] = [
-      {
-        id: thread.id,
-        pubkey: thread.pubkey,
-        kind: thread.kind,
-        label: shortId(thread.id),
-      },
-      ...comments.map((c) => ({
-        id: c.id,
-        pubkey: c.pubkey,
-        kind: c.kind,
-        label: shortId(c.id),
-      })),
-    ];
 
     const header = root.querySelector('.site-header');
     if (header) {
@@ -592,60 +609,126 @@ export async function renderThread(root: HTMLElement, id: string, scrollToPostId
       ])}</nav>`;
     }
 
+    let profiles = profilesFromCache([thread.pubkey]);
+    const comments: Event[] = [];
+    const commentIds = new Set<string>();
+    const bodies = new Map<string, string>();
+    const bodiesPending = new Set<string>();
+    let reactionsByTarget = new Map<string, Event[]>();
+    let replySort: ReplySortMode = 'old';
+    let streamDone = false;
+    let renderQueued = false;
+
     main.innerHTML = `
       <article class="post op" id="post-${escapeHtml(thread.id)}">
-        ${renderPostHeader(
-          thread,
-          profiles,
-          voteButtonsHtml(
-            thread.id,
-            tallyForPost(reactionsByTarget, thread.id, postIdSet, viewerPubkey),
-          ),
-        )}
+        ${renderPostHeader(thread, profiles, voteButtonsHtml(thread.id, { upvotes: 0, downvotes: 0, userVote: null, userReactionId: null }))}
         <h2 class="post-title">${escapeHtml(threadTitle(thread))}</h2>
-        <div class="post-body">${bodies.get(thread.id) ?? ''}</div>
+        <div class="post-body"><p class="muted">Loading…</p></div>
       </article>
 
       <section class="panel replies">
         <div class="toolbar">
-          <span>${comments.length} ${comments.length === 1 ? 'reply' : 'replies'}</span>
+          <span id="reply-count" class="muted">Loading replies…</span>
           <span class="toolbar-sep">·</span>
           <span>Sort:</span>
           <button type="button" data-reply-sort="old" class="active">Old</button>
           <button type="button" data-reply-sort="top">Top</button>
           <button type="button" id="mark-all-read-btn" hidden>Mark all read</button>
         </div>
-        ${replyFormHtml()}
+        <div id="reply-form-host"></div>
         <div id="reply-list"></div>
       </section>
     `;
 
-    const voteTargets = new Map<string, Event>([[thread.id, thread]]);
-    for (const comment of comments) voteTargets.set(comment.id, comment);
-
-    let replySort: ReplySortMode = 'old';
+    const replyCountEl = main.querySelector('#reply-count')!;
     const oldReplyBtn = main.querySelector<HTMLButtonElement>('[data-reply-sort="old"]')!;
     const topReplyBtn = main.querySelector<HTMLButtonElement>('[data-reply-sort="top"]')!;
     const markAllReadBtn = main.querySelector<HTMLButtonElement>('#mark-all-read-btn')!;
     const replyListEl = main.querySelector('#reply-list')!;
+    const replyFormHost = main.querySelector('#reply-form-host')!;
+
+    const voteTargets = new Map<string, Event>([[thread.id, thread]]);
+
+    function postIdSet(): Set<string> {
+      return new Set([thread.id, ...comments.map((c) => c.id)]);
+    }
+
+    function updateReplyCount(): void {
+      const n = comments.length;
+      const suffix = streamDone ? '' : ' · loading…';
+      replyCountEl.textContent =
+        n === 0 && !streamDone
+          ? `Loading replies…${suffix}`
+          : `${n} ${n === 1 ? 'reply' : 'replies'}${suffix}`;
+      replyCountEl.classList.toggle('muted', n === 0 && !streamDone);
+    }
 
     function renderReplyList(): void {
+      if (gen !== threadRenderGen) return;
       oldReplyBtn.classList.toggle('active', replySort === 'old');
       topReplyBtn.classList.toggle('active', replySort === 'top');
-      const sorted = sortCommentsForDisplay(comments, replySort, reactionsByTarget, postIdSet);
-      replyListEl.innerHTML = renderCommentsFlatHtml(
-        sorted,
-        id,
-        profiles,
-        bodies,
-        reactionsByTarget,
-        postIdSet,
-        viewerPubkey,
-      );
-      bindVoteButtons(main, voteTargets, reactionsByTarget, postIdSet);
+      updateReplyCount();
+
+      const ids = postIdSet();
+      const sorted = sortCommentsForDisplay(comments, replySort, reactionsByTarget, ids);
+      replyListEl.innerHTML =
+        sorted.length === 0 && !streamDone
+          ? '<p class="muted">Loading replies…</p>'
+          : sorted.length === 0
+            ? '<p class="muted">No replies yet.</p>'
+            : renderCommentsFlatHtml(sorted, id, profiles, bodies, reactionsByTarget, ids, viewerPubkey);
+
+      bindVoteButtons(main, voteTargets, reactionsByTarget, ids);
       bindThreadInteractions(main);
       bindUnreadDismissals(replyListEl, 'article.is-unread', markAllReadBtn);
       syncMarkAllReadButton(markAllReadBtn, replyListEl, 'article.is-unread');
+    }
+
+    function queueRender(): void {
+      if (renderQueued) return;
+      renderQueued = true;
+      requestAnimationFrame(() => {
+        renderQueued = false;
+        void flushNewComments();
+      });
+    }
+
+    async function flushNewComments(): Promise<void> {
+      if (gen !== threadRenderGen) return;
+
+      const needBodies = comments.filter((c) => !bodies.has(c.id) && !bodiesPending.has(c.id));
+      if (needBodies.length > 0) {
+        for (const c of needBodies) bodiesPending.add(c.id);
+        const emoji = await buildEmojiLookup(needBodies);
+        if (gen !== threadRenderGen) return;
+        const rendered = await renderPostBodies(needBodies, emoji);
+        if (gen !== threadRenderGen) return;
+        for (const c of needBodies) {
+          bodiesPending.delete(c.id);
+          const html = rendered.get(c.id);
+          if (html) bodies.set(c.id, html);
+        }
+      }
+
+      const needProfiles = [...new Set(comments.map((c) => c.pubkey))].filter((pk) => !profiles.has(pk));
+      if (needProfiles.length > 0) {
+        const fetchedProfiles = await nostr.fetchProfiles(needProfiles);
+        if (gen !== threadRenderGen) return;
+        for (const [pk, profile] of fetchedProfiles) profiles.set(pk, profile);
+      }
+
+      renderReplyList();
+    }
+
+    function addComment(comment: Event): void {
+      if (commentIds.has(comment.id)) return;
+      commentIds.add(comment.id);
+      comments.push(comment);
+      voteTargets.set(comment.id, comment);
+      for (const [pk, profile] of profilesFromCache([comment.pubkey])) {
+        profiles.set(pk, profile);
+      }
+      queueRender();
     }
 
     markAllReadBtn.addEventListener('click', (e) => {
@@ -668,25 +751,97 @@ export async function renderThread(root: HTMLElement, id: string, scrollToPostId
       renderReplyList();
     });
 
-    renderReplyList();
-    bindVoteButtons(main, voteTargets, reactionsByTarget, postIdSet);
+    void (async () => {
+      const [threadProfiles, threadEmoji] = await Promise.all([
+        nostr.fetchProfiles([thread.pubkey]),
+        buildEmojiLookup([thread]),
+      ]);
+      if (gen !== threadRenderGen) return;
 
-    bindReplyForm(main, thread, replyTargets, () => {
-      navigate({ page: 'thread', id });
-    });
-    bindThreadInteractions(main);
-    bindCopyNeventButtons(main);
+      profiles = threadProfiles;
+      const threadBodies = await renderPostBodies([thread], threadEmoji);
+      if (gen !== threadRenderGen) return;
 
-    if (scrollToPostId) {
-      requestAnimationFrame(() => {
-        const el = main.querySelector<HTMLElement>(`#post-${CSS.escape(scrollToPostId)}`);
-        if (!el) return;
-        el.classList.add('post-highlight');
-        el.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-        window.setTimeout(() => el.classList.remove('post-highlight'), 2500);
+      const opArticle = main.querySelector('.post.op');
+      if (opArticle) {
+        opArticle.querySelector('.post-body')!.innerHTML = threadBodies.get(thread.id) ?? '';
+        const head = opArticle.querySelector('.post-head');
+        if (head) {
+          head.outerHTML = renderPostHeader(
+            thread,
+            profiles,
+            voteButtonsHtml(thread.id, { upvotes: 0, downvotes: 0, userVote: null, userReactionId: null }),
+          );
+        }
+      }
+    })();
+
+    void nostr.streamCommentsForThreads([id], addComment).then(async () => {
+      if (gen !== threadRenderGen) return;
+      streamDone = true;
+      comments.sort((a, b) => a.created_at - b.created_at);
+      await flushNewComments();
+      if (gen !== threadRenderGen) return;
+
+      const postIds = [thread.id, ...comments.map((c) => c.id)];
+      const ids = postIdSet();
+      const reactions = await nostr.fetchReactionsForEvents(postIds);
+      if (gen !== threadRenderGen) return;
+
+      reactionsByTarget = indexReactionsByTarget(reactions, ids);
+      updateReplyCount();
+
+      const opArticle = main.querySelector('.post.op');
+      if (opArticle) {
+        const head = opArticle.querySelector('.post-head');
+        if (head) {
+          head.outerHTML = renderPostHeader(
+            thread,
+            profiles,
+            voteButtonsHtml(
+              thread.id,
+              tallyForPost(reactionsByTarget, thread.id, ids, viewerPubkey),
+            ),
+          );
+        }
+      }
+
+      renderReplyList();
+      bindVoteButtons(main, voteTargets, reactionsByTarget, ids);
+
+      const replyTargets: ReplyTarget[] = [
+        {
+          id: thread.id,
+          pubkey: thread.pubkey,
+          kind: thread.kind,
+          label: shortId(thread.id),
+        },
+        ...comments.map((c) => ({
+          id: c.id,
+          pubkey: c.pubkey,
+          kind: c.kind,
+          label: shortId(c.id),
+        })),
+      ];
+
+      replyFormHost.innerHTML = replyFormHtml();
+      bindReplyForm(main, thread, replyTargets, () => {
+        navigate({ page: 'thread', id });
       });
-    }
+      bindCopyNeventButtons(main);
+
+      if (scrollToPostId) {
+        requestAnimationFrame(() => {
+          const el = main.querySelector<HTMLElement>(`#post-${CSS.escape(scrollToPostId)}`);
+          if (!el) return;
+          el.classList.add('post-highlight');
+          el.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+          window.setTimeout(() => el.classList.remove('post-highlight'), 2500);
+        });
+      }
+    });
   } catch (err) {
+    if (gen !== threadRenderGen) return;
     main.innerHTML = `<p class="error">Failed to load: ${escapeHtml(String(err))}</p>`;
   }
 }
