@@ -143,7 +143,9 @@ class NostrClient {
   ): Promise<Event[]> {
     await eventCache.whenReady();
     const forceRelay = opts?.forceRelay ?? false;
+    const cacheFirst = opts?.cacheFirst ?? false;
     const byId = new Map<string, Event>();
+    const needRelay: Filter[] = [];
 
     for (const filter of filters) {
       const cached = useCache ? queryCacheForFilter(filter) : [];
@@ -157,20 +159,22 @@ class NostrClient {
             continue;
           }
         }
-        const ids = missing.length > 0 ? missing : filter.ids;
-        const fresh = await this.fetchFromRelays([{ ...filter, ids }]);
-        for (const event of fresh) byId.set(event.id, event);
+        needRelay.push({ ...filter, ids: missing.length > 0 ? missing : filter.ids });
         continue;
       }
 
-      const skipRelay = !forceRelay && opts?.cacheFirst === true && cached.length > 0;
+      const skipRelay = !forceRelay && cacheFirst && cached.length > 0;
 
       if (skipRelay) {
         this.refreshFilterInBackground(filter);
         continue;
       }
 
-      const fresh = await this.fetchFromRelays([filter]);
+      needRelay.push(filter);
+    }
+
+    if (needRelay.length > 0) {
+      const fresh = await this.fetchFromRelays(needRelay);
       for (const event of fresh) byId.set(event.id, event);
     }
 
@@ -217,7 +221,26 @@ class NostrClient {
   }
 
   private async fetchFromRelays(filters: Filter[]): Promise<Event[]> {
-    return this.queryRelays(filters);
+    if (filters.length <= 1) return this.queryRelays(filters);
+    return this.fetchFromRelaysBatch(filters);
+  }
+
+  /** Run multiple filters in one queue slot (parallel relay fan-out). */
+  private async fetchFromRelaysBatch(filters: Filter[]): Promise<Event[]> {
+    if (filters.length === 0) return [];
+    const relays = await getReadRelays();
+    return relayQueryQueue.run(async () => {
+      const batches = await Promise.all(
+        filters.map((filter) =>
+          syncRelayQuery(this.pool, filter, { relays, label: 'batch-filters' }),
+        ),
+      );
+      const byId = new Map<string, Event>();
+      for (const batch of batches) {
+        for (const event of batch) byId.set(event.id, event);
+      }
+      return [...byId.values()];
+    });
   }
 
   private async applyMuteFilter(events: Event[]): Promise<Event[]> {
@@ -464,7 +487,7 @@ class NostrClient {
   /** Comments replying to specific post IDs (via #e tags). */
   async fetchRepliesToPosts(
     postIds: string[],
-    opts?: { since?: number; forceRelay?: boolean; limit?: number },
+    opts?: { since?: number; forceRelay?: boolean; limit?: number; chunkSize?: number },
   ): Promise<Event[]> {
     await eventCache.whenReady();
 
@@ -477,15 +500,23 @@ class NostrClient {
     }
 
     const limit = opts?.limit ?? 300;
-    for (const chunk of chunkIds(ids, COMMENT_CHUNK)) {
-      const batch = await this.fetchFromRelays([
-        {
-          kinds: [KIND.COMMENT],
-          '#e': chunk,
-          limit,
-          ...(opts?.since != null ? { since: opts.since } : {}),
-        },
-      ]);
+    const chunkSize = opts?.chunkSize ?? COMMENT_CHUNK;
+    const forceRelay = opts?.forceRelay ?? false;
+
+    for (const chunk of chunkIds(ids, chunkSize)) {
+      const filter: Filter = {
+        kinds: [KIND.COMMENT],
+        '#e': chunk,
+        limit,
+        ...(opts?.since != null ? { since: opts.since } : {}),
+      };
+      const chunkCached = queryCachedCommentsForTargets(chunk, opts?.since);
+      if (chunkCached.length > 0 && !forceRelay) {
+        for (const e of chunkCached) byId.set(e.id, e);
+        this.refreshFilterInBackground(filter);
+        continue;
+      }
+      const batch = await this.fetchFromRelays([filter]);
       for (const e of batch) byId.set(e.id, e);
     }
     eventCache.putMany([...byId.values()]);

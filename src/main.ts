@@ -58,13 +58,19 @@ async function initSession(): Promise<void> {
   await resolveSigningIdentity();
   syncReadState();
   onIdentityChange(syncReadState);
+}
+
+async function initSessionBackground(): Promise<void> {
   await ensureUserRelayPrefs();
   void getReadRelays();
+
+  const tasks: Promise<unknown>[] = [ensureMuteList()];
   if (usesExtensionIdentity()) {
-    await syncBoardDeletionsOnLogin();
+    tasks.push(syncBoardDeletionsOnLogin());
   }
-  await ensureMuteList();
+  await Promise.all(tasks);
   void updateSiteBannerIdentity();
+  void render();
 }
 
 async function boot(): Promise<void> {
@@ -78,6 +84,7 @@ async function boot(): Promise<void> {
   await eventCache.whenReady();
   purgeTombstonedFromCache();
   await initSession();
+  void initSessionBackground();
   await render();
 }
 

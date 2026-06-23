@@ -327,80 +327,98 @@ export async function renderNotifications(root: HTMLElement): Promise<void> {
   const ageSelect = panel.querySelector<HTMLSelectElement>('#notification-age')!;
   const viewerPubkey = getActivePubkey();
 
+  async function paintItems(items: NotificationItem[]): Promise<void> {
+    const threadIds = [...new Set(items.map((i) => i.threadId))];
+    const postItems = items.filter((i) => i.kind !== 'vote');
+    const postEvents = postItems.map((i) => i.event);
+    const targetEvents = items.filter((i) => i.kind === 'vote').map((i) => i.targetEvent!);
+    const allContentEvents = [...postEvents, ...targetEvents];
+    const postIds = postEvents.map((e) => e.id);
+
+    const pubkeys = [
+      ...new Set([
+        ...items.map((i) => i.event.pubkey),
+        ...postEvents.map((e) => e.pubkey),
+        ...targetEvents.map((e) => e.pubkey),
+      ]),
+    ];
+
+    const [threads, reactions, profiles, emoji] = await Promise.all([
+      nostr.fetchThreads(threadIds),
+      nostr.fetchReactionsForEvents(postIds),
+      nostr.fetchProfiles(pubkeys),
+      buildEmojiLookup(allContentEvents),
+    ]);
+    if (gen !== notificationsRenderGen) return;
+
+    const postIdSet = new Set(postIds);
+    const reactionsByTarget = indexReactionsByTarget(reactions, postIdSet);
+    const bodies = await renderPostBodies(allContentEvents, emoji);
+    const voteTargets = new Map(postEvents.map((e) => [e.id, e]));
+
+    const replyForm = panel.querySelector('#notifications-reply-form');
+    if (!replyForm) {
+      listEl.insertAdjacentHTML('beforebegin', replyFormHtml());
+    }
+
+    listEl.innerHTML =
+      items.length === 0
+        ? '<p class="muted">Nothing in this period — replies, mentions, and votes on your posts will show up here.</p>'
+        : items
+            .map((item) =>
+              item.kind === 'vote'
+                ? renderVoteNotification(
+                    item,
+                    profiles,
+                    threads,
+                    bodies.get(item.targetEvent!.id) ??
+                      escapeHtml(truncate(item.targetEvent!.content, 120)),
+                  )
+                : renderPostNotification(
+                    item,
+                    profiles,
+                    bodies,
+                    reactionsByTarget,
+                    postIdSet,
+                    viewerPubkey,
+                    threads,
+                  ),
+            )
+            .join('');
+
+    bindVoteButtons(panel, voteTargets, reactionsByTarget, postIdSet);
+    bindThreadInteractions(panel);
+    bindCopyNeventButtons(panel);
+    bindNotificationsReply(panel, items, threads, () => {
+      void loadList(age);
+    });
+  }
+
   async function loadList(nextAge: NotificationAge, forceRelay = false): Promise<void> {
     age = nextAge;
-    listEl.innerHTML = '<p class="muted">Loading…</p>';
+    if (forceRelay) {
+      listEl.innerHTML = '<p class="muted">Loading…</p>';
+    }
 
     try {
-      const items = await fetchNotifications(viewerPubkey, age, { forceRelay });
-      if (gen !== notificationsRenderGen) return;
-
-      const threadIds = [...new Set(items.map((i) => i.threadId))];
-      const threads = await nostr.fetchThreads(threadIds);
-      if (gen !== notificationsRenderGen) return;
-
-      const postItems = items.filter((i) => i.kind !== 'vote');
-      const postEvents = postItems.map((i) => i.event);
-      const targetEvents = items.filter((i) => i.kind === 'vote').map((i) => i.targetEvent!);
-      const allContentEvents = [...postEvents, ...targetEvents];
-      const postIds = postEvents.map((e) => e.id);
-
-      const pubkeys = [
-        ...new Set([
-          ...items.map((i) => i.event.pubkey),
-          ...postEvents.map((e) => e.pubkey),
-          ...targetEvents.map((e) => e.pubkey),
-        ]),
-      ];
-
-      const [reactions, profiles, emoji] = await Promise.all([
-        nostr.fetchReactionsForEvents(postIds),
-        nostr.fetchProfiles(pubkeys),
-        buildEmojiLookup(allContentEvents),
-      ]);
-      if (gen !== notificationsRenderGen) return;
-
-      const postIdSet = new Set(postIds);
-      const reactionsByTarget = indexReactionsByTarget(reactions, postIdSet);
-      const bodies = await renderPostBodies(allContentEvents, emoji);
-      const voteTargets = new Map(postEvents.map((e) => [e.id, e]));
-
-      const replyForm = panel.querySelector('#notifications-reply-form');
-      if (!replyForm) {
-        listEl.insertAdjacentHTML('beforebegin', replyFormHtml());
+      if (!forceRelay) {
+        const cached = await fetchNotifications(viewerPubkey, age, { cacheFirst: true });
+        if (gen !== notificationsRenderGen) return;
+        if (cached.length > 0) {
+          await paintItems(cached);
+          if (gen !== notificationsRenderGen) return;
+          void fetchNotifications(viewerPubkey, age, { cacheFirst: true }).then(async (fresh) => {
+            if (gen !== notificationsRenderGen) return;
+            await paintItems(fresh);
+          });
+          return;
+        }
+        listEl.innerHTML = '<p class="muted">Loading…</p>';
       }
 
-      listEl.innerHTML =
-        items.length === 0
-          ? '<p class="muted">Nothing in this period — replies, mentions, and votes on your posts will show up here.</p>'
-          : items
-              .map((item) =>
-                item.kind === 'vote'
-                  ? renderVoteNotification(
-                      item,
-                      profiles,
-                      threads,
-                      bodies.get(item.targetEvent!.id) ??
-                        escapeHtml(truncate(item.targetEvent!.content, 120)),
-                    )
-                  : renderPostNotification(
-                      item,
-                      profiles,
-                      bodies,
-                      reactionsByTarget,
-                      postIdSet,
-                      viewerPubkey,
-                      threads,
-                    ),
-              )
-              .join('');
-
-      bindVoteButtons(panel, voteTargets, reactionsByTarget, postIdSet);
-      bindThreadInteractions(panel);
-      bindCopyNeventButtons(panel);
-      bindNotificationsReply(panel, items, threads, () => {
-        void loadList(age);
-      });
+      const items = await fetchNotifications(viewerPubkey, age, { forceRelay });
+      if (gen !== notificationsRenderGen) return;
+      await paintItems(items);
     } catch (err) {
       if (gen !== notificationsRenderGen) return;
       listEl.innerHTML = `<p class="error">Failed to load: ${escapeHtml(String(err))}</p>`;
