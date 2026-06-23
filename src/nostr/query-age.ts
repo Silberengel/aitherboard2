@@ -1,20 +1,26 @@
 import { readLocalStorage, writeLocalStorage } from '../cache/local-store';
 
-export type QueryAge = '30d' | '90d' | '6mo' | '1y';
+export type QueryAge = '24h' | '1w' | '30d' | '90d' | '6mo' | '1y';
 
-export const QUERY_AGE_OPTIONS: { value: QueryAge; label: string; days: number }[] = [
-  { value: '30d', label: '30 days', days: 30 },
-  { value: '90d', label: '90 days', days: 90 },
-  { value: '6mo', label: '6 months', days: 183 },
-  { value: '1y', label: '1 year', days: 365 },
+export const QUERY_AGE_OPTIONS: { value: QueryAge; label: string; seconds: number }[] = [
+  { value: '24h', label: '24 hours', seconds: 24 * 60 * 60 },
+  { value: '1w', label: '1 week', seconds: 7 * 24 * 60 * 60 },
+  { value: '30d', label: '30 days', seconds: 30 * 24 * 60 * 60 },
+  { value: '90d', label: '90 days', seconds: 90 * 24 * 60 * 60 },
+  { value: '6mo', label: '6 months', seconds: 183 * 24 * 60 * 60 },
+  { value: '1y', label: '1 year', seconds: 365 * 24 * 60 * 60 },
 ];
 
+export const DEFAULT_QUERY_AGE: QueryAge = '24h';
+
 export function sinceForAge(age: QueryAge): number {
-  const days = QUERY_AGE_OPTIONS.find((o) => o.value === age)?.days ?? 30;
-  return Math.floor(Date.now() / 1000) - days * 24 * 60 * 60;
+  const seconds =
+    QUERY_AGE_OPTIONS.find((o) => o.value === age)?.seconds ??
+    QUERY_AGE_OPTIONS[0]!.seconds;
+  return Math.floor(Date.now() / 1000) - seconds;
 }
 
-export function loadQueryAge(storageKey: string, fallback: QueryAge = '30d'): QueryAge {
+export function loadQueryAge(storageKey: string, fallback: QueryAge = DEFAULT_QUERY_AGE): QueryAge {
   const raw = readLocalStorage(storageKey);
   if (QUERY_AGE_OPTIONS.some((o) => o.value === raw)) return raw as QueryAge;
   return fallback;

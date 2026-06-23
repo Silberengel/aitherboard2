@@ -17,6 +17,7 @@ import {
 import { KIND } from '../types';
 import { nostr } from './client';
 import {
+  DEFAULT_QUERY_AGE,
   loadQueryAge,
   saveQueryAge,
   sinceForAge,
@@ -537,7 +538,7 @@ function buildBoardNotificationsFromExpandedData(
 
 export async function fetchBoardNotifications(
   viewerPubkey: string,
-  age: NotificationAge = '30d',
+  age: NotificationAge = DEFAULT_QUERY_AGE,
   opts?: { forceRelay?: boolean; cacheFirst?: boolean },
 ): Promise<BoardNotificationItem[]> {
   await eventCache.whenReady();
@@ -649,7 +650,7 @@ export async function fetchBoardNotifications(
 
 export async function fetchAllNotifications(
   viewerPubkey: string,
-  age: NotificationAge = '30d',
+  age: NotificationAge = DEFAULT_QUERY_AGE,
   opts?: { forceRelay?: boolean; cacheFirst?: boolean },
 ): Promise<AllNotificationItem[]> {
   await eventCache.whenReady();
@@ -667,7 +668,7 @@ export async function fetchAllNotifications(
 
 export async function fetchNotifications(
   viewerPubkey: string,
-  age: NotificationAge = '30d',
+  age: NotificationAge = DEFAULT_QUERY_AGE,
   opts?: { forceRelay?: boolean; cacheFirst?: boolean; scope?: NotificationScope },
 ): Promise<NotificationItem[]> {
   const scope = opts?.scope ?? 'board';
