@@ -1,6 +1,6 @@
 import type { Event } from 'nostr-tools';
 import { renderPostBodies } from '../content/render';
-import { buildEmojiLookup } from '../nostr/emoji';
+import { getEmojiResolver } from '../nostr/emoji';
 import { getCommentParentId } from '../nostr/comments';
 import { nostr } from '../nostr/client';
 import {
@@ -451,7 +451,7 @@ export async function renderNotifications(root: HTMLElement): Promise<void> {
       nostr.fetchThreads(threadIds),
       nostr.fetchReactionsForEvents(postIds),
       nostr.fetchProfiles(pubkeys),
-      buildEmojiLookup(allContentEvents),
+      Promise.resolve(getEmojiResolver(allContentEvents)),
     ]);
     if (gen !== notificationsRenderGen) return;
 
@@ -532,7 +532,7 @@ export async function renderNotifications(root: HTMLElement): Promise<void> {
       nostr.fetchThreads(threadIds),
       nostr.fetchReactionsForEvents(postIds),
       nostr.fetchProfiles(pubkeys),
-      buildEmojiLookup(uniqueContentEvents),
+      Promise.resolve(getEmojiResolver(uniqueContentEvents)),
     ]);
     if (gen !== notificationsRenderGen) return;
 
@@ -629,16 +629,6 @@ export async function renderNotifications(root: HTMLElement): Promise<void> {
       setLoadStatus('Checking relays for new notifications…');
       void (async () => {
         try {
-          const cached = await fetchNotifications(viewerPubkey, age, {
-            ...fetchOpts,
-            forceRelay: false,
-            cacheFirst: true,
-          });
-          if (isStale(loadGen)) return;
-          if (cached.length > 0) {
-            await applyItems(cached);
-            if (isStale(loadGen)) return;
-          }
           const fresh = await fetchNotifications(viewerPubkey, age, {
             ...fetchOpts,
             forceRelay: false,

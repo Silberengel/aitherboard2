@@ -8,7 +8,7 @@ import { relayQueryQueue } from './relay-queue';
 import { getReadRelays } from './relays';
 
 /** Max time to wait for relay results across an entire fetch (all filters/chunks). */
-export const RELAY_QUERY_TIMEOUT_MS = 10_000;
+export const RELAY_QUERY_TIMEOUT_MS = 5_000;
 
 export function queryDeadline(timeoutMs = RELAY_QUERY_TIMEOUT_MS): {
   remaining: () => number;

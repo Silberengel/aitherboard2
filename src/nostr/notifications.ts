@@ -327,6 +327,203 @@ function buildAllNotificationItems(
   return items.sort((a, b) => b.created_at - a.created_at);
 }
 
+type ExpandedNotificationData = {
+  since: number;
+  fetchOpts: { forceRelay: boolean; cacheFirst: boolean };
+  userPosts: Map<string, Event>;
+  userPostIds: Set<string>;
+  coordToId: Map<string, string>;
+  parentEvents: Map<string, Event>;
+  candidatesById: Map<string, Event>;
+  threadKindCache: Map<string, number>;
+};
+
+async function fetchExpandedNotificationData(
+  viewerPubkey: string,
+  age: NotificationAge,
+  opts?: { forceRelay?: boolean; cacheFirst?: boolean },
+): Promise<ExpandedNotificationData> {
+  const since = notificationSinceForAge(age);
+  const fetchOpts = {
+    forceRelay: opts?.forceRelay ?? false,
+    cacheFirst: opts?.cacheFirst ?? false,
+  };
+
+  const userPosts = loadAllCachedUserPosts(viewerPubkey);
+  const userPostIds = new Set(userPosts.keys());
+  const initialPostIds = new Set(userPostIds);
+  let coordToId = buildCoordinateToEventId(userPosts.values());
+  const addressCoordinates = addressCoordinatesForPosts(userPosts.values());
+
+  const [pInbox, zaps, eReplies, reactions] = await Promise.all([
+    nostr.fetchEvents([{ '#p': [viewerPubkey], limit: INBOX_LIMIT, since }] as Filter[], true, fetchOpts),
+    nostr.fetchEvents(
+      [{ kinds: [KIND.ZAP_RECEIPT], '#p': [viewerPubkey], limit: INBOX_LIMIT, since }],
+      true,
+      fetchOpts,
+    ),
+    userPostIds.size > 0 || addressCoordinates.length > 0
+      ? nostr.fetchRepliesToPosts([...userPostIds], {
+          since,
+          forceRelay: fetchOpts.forceRelay,
+          limit: INBOX_LIMIT,
+          chunkSize: REPLY_CHUNK_SIZE,
+          kinds: ALL_REPLY_KINDS,
+          addressCoordinates,
+        })
+      : Promise.resolve([]),
+    userPostIds.size > 0
+      ? nostr.fetchReactionsForEvents([...userPostIds], {
+          since,
+          forceRelay: fetchOpts.forceRelay,
+          maxTargets: VOTE_TARGET_LIMIT,
+        })
+      : Promise.resolve([]),
+  ]);
+
+  const candidatesById = new Map<string, Event>();
+  for (const event of [...pInbox, ...zaps, ...eReplies, ...reactions]) {
+    if (event.pubkey === viewerPubkey) continue;
+    if (event.created_at < since) continue;
+    candidatesById.set(event.id, event);
+  }
+
+  const parentIds = new Set<string>();
+  for (const event of candidatesById.values()) {
+    const parentId = getNotificationParentId(event, coordToId);
+    if (parentId) parentIds.add(parentId);
+  }
+
+  const parentEvents = await fetchEventsByIds(parentIds, fetchOpts);
+  for (const [id, event] of parentEvents) {
+    if (event.pubkey === viewerPubkey) userPosts.set(id, event);
+  }
+  userPostIds.clear();
+  for (const id of userPosts.keys()) userPostIds.add(id);
+  coordToId = buildCoordinateToEventId(userPosts.values());
+
+  const discoveredPostIds = [...userPosts.keys()].filter((id) => !initialPostIds.has(id));
+  if (discoveredPostIds.length > 0) {
+    const discoveredCoords = addressCoordinatesForPosts(
+      discoveredPostIds.map((id) => userPosts.get(id)!),
+    );
+    const [moreReplies, moreReactions] = await Promise.all([
+      nostr.fetchRepliesToPosts(discoveredPostIds, {
+        since,
+        forceRelay: fetchOpts.forceRelay,
+        limit: INBOX_LIMIT,
+        chunkSize: REPLY_CHUNK_SIZE,
+        kinds: ALL_REPLY_KINDS,
+        addressCoordinates: discoveredCoords,
+      }),
+      nostr.fetchReactionsForEvents(discoveredPostIds, {
+        since,
+        forceRelay: fetchOpts.forceRelay,
+        maxTargets: VOTE_TARGET_LIMIT,
+      }),
+    ]);
+    for (const event of [...moreReplies, ...moreReactions]) {
+      if (event.pubkey === viewerPubkey) continue;
+      if (event.created_at < since) continue;
+      candidatesById.set(event.id, event);
+    }
+
+    const extraParentIds = new Set<string>();
+    for (const event of candidatesById.values()) {
+      const parentId = getNotificationParentId(event, coordToId);
+      if (parentId && !parentEvents.has(parentId)) extraParentIds.add(parentId);
+    }
+    if (extraParentIds.size > 0) {
+      const moreParents = await fetchEventsByIds(extraParentIds, fetchOpts);
+      for (const [id, event] of moreParents) {
+        parentEvents.set(id, event);
+        if (event.pubkey === viewerPubkey) userPosts.set(id, event);
+      }
+      userPostIds.clear();
+      for (const id of userPosts.keys()) userPostIds.add(id);
+      coordToId = buildCoordinateToEventId(userPosts.values());
+    }
+  }
+
+  const threadKindCache = new Map<string, number>();
+  const threadIds = new Set<string>();
+  for (const event of candidatesById.values()) {
+    const threadId = getRootThreadId(event);
+    if (threadId) threadIds.add(threadId);
+  }
+  await ensureThreadKinds(threadIds, threadKindCache);
+
+  return {
+    since,
+    fetchOpts,
+    userPosts,
+    userPostIds,
+    coordToId,
+    parentEvents,
+    candidatesById,
+    threadKindCache,
+  };
+}
+
+function buildBoardNotificationsFromExpandedData(
+  data: ExpandedNotificationData,
+  viewerPubkey: string,
+): BoardNotificationItem[] {
+  const userPosts = new Map<string, Event>();
+  loadCachedBoardPosts(viewerPubkey, userPosts);
+  for (const [id, event] of data.userPosts) {
+    if (event.pubkey !== viewerPubkey) continue;
+    if (event.kind === KIND.THREAD || event.kind === KIND.COMMENT) userPosts.set(id, event);
+  }
+
+  const commentById = new Map<string, Event>();
+  for (const event of data.candidatesById.values()) {
+    if (event.kind !== KIND.COMMENT) continue;
+    if (event.pubkey === viewerPubkey) continue;
+    if (event.created_at < data.since) continue;
+    commentById.set(event.id, event);
+  }
+  const inboxComments = [...commentById.values()];
+
+  const boardInbox = inboxComments.filter((comment) => {
+    const threadId = getRootThreadId(comment);
+    return threadId != null && isKind11Thread(threadId, data.threadKindCache);
+  });
+
+  const coordToId = buildCoordinateToEventId(userPosts.values());
+
+  const replyComments: Event[] = [];
+  for (const comment of boardInbox) {
+    const threadId = getRootThreadId(comment)!;
+    const targetId = boardReplyTargetId(comment, threadId, coordToId);
+    if (userPosts.has(targetId)) replyComments.push(comment);
+  }
+
+  const replyIds = new Set(replyComments.map((c) => c.id));
+  const mentionComments = boardInbox.filter(
+    (comment) => !replyIds.has(comment.id) && hasPTag(comment, viewerPubkey),
+  );
+
+  const userPostIdSet = new Set(userPosts.keys());
+  const voteCandidates = [...data.candidatesById.values()].filter((event) => {
+    if (event.kind !== KIND.REACTION) return false;
+    if (event.pubkey === viewerPubkey) return false;
+    if (!normalizeVoteContent(event.content)) return false;
+    return reactionTargetId(event, userPostIdSet) != null;
+  });
+
+  return buildBoardNotificationItems(
+    viewerPubkey,
+    userPosts,
+    mentionComments,
+    replyComments,
+    voteCandidates,
+    data.threadKindCache,
+    coordToId,
+    data.since,
+  );
+}
+
 export async function fetchBoardNotifications(
   viewerPubkey: string,
   age: NotificationAge = '30d',
@@ -445,124 +642,15 @@ export async function fetchAllNotifications(
   opts?: { forceRelay?: boolean; cacheFirst?: boolean },
 ): Promise<AllNotificationItem[]> {
   await eventCache.whenReady();
-  const since = notificationSinceForAge(age);
-  const fetchOpts = {
-    forceRelay: opts?.forceRelay ?? false,
-    cacheFirst: opts?.cacheFirst ?? false,
-  };
-
-  const userPosts = loadAllCachedUserPosts(viewerPubkey);
-  const userPostIds = new Set(userPosts.keys());
-  const initialPostIds = new Set(userPostIds);
-  let coordToId = buildCoordinateToEventId(userPosts.values());
-  const addressCoordinates = addressCoordinatesForPosts(userPosts.values());
-
-  const [pInbox, zaps, eReplies, reactions] = await Promise.all([
-    nostr.fetchEvents([{ '#p': [viewerPubkey], limit: INBOX_LIMIT, since }] as Filter[], true, fetchOpts),
-    nostr.fetchEvents(
-      [{ kinds: [KIND.ZAP_RECEIPT], '#p': [viewerPubkey], limit: INBOX_LIMIT, since }],
-      true,
-      fetchOpts,
-    ),
-    userPostIds.size > 0 || addressCoordinates.length > 0
-      ? nostr.fetchRepliesToPosts([...userPostIds], {
-          since,
-          forceRelay: fetchOpts.forceRelay,
-          limit: INBOX_LIMIT,
-          chunkSize: REPLY_CHUNK_SIZE,
-          kinds: ALL_REPLY_KINDS,
-          addressCoordinates,
-        })
-      : Promise.resolve([]),
-    userPostIds.size > 0
-      ? nostr.fetchReactionsForEvents([...userPostIds], {
-          since,
-          forceRelay: fetchOpts.forceRelay,
-          maxTargets: VOTE_TARGET_LIMIT,
-        })
-      : Promise.resolve([]),
-  ]);
-
-  const candidatesById = new Map<string, Event>();
-  for (const event of [...pInbox, ...zaps, ...eReplies, ...reactions]) {
-    if (event.pubkey === viewerPubkey) continue;
-    if (event.created_at < since) continue;
-    candidatesById.set(event.id, event);
-  }
-
-  const parentIds = new Set<string>();
-  for (const event of candidatesById.values()) {
-    const parentId = getNotificationParentId(event, coordToId);
-    if (parentId) parentIds.add(parentId);
-  }
-
-  const parentEvents = await fetchEventsByIds(parentIds, fetchOpts);
-  for (const [id, event] of parentEvents) {
-    if (event.pubkey === viewerPubkey) userPosts.set(id, event);
-  }
-  userPostIds.clear();
-  for (const id of userPosts.keys()) userPostIds.add(id);
-  coordToId = buildCoordinateToEventId(userPosts.values());
-
-  const discoveredPostIds = [...userPosts.keys()].filter((id) => !initialPostIds.has(id));
-  if (discoveredPostIds.length > 0) {
-    const discoveredCoords = addressCoordinatesForPosts(
-      discoveredPostIds.map((id) => userPosts.get(id)!),
-    );
-    const [moreReplies, moreReactions] = await Promise.all([
-      nostr.fetchRepliesToPosts(discoveredPostIds, {
-        since,
-        forceRelay: fetchOpts.forceRelay,
-        limit: INBOX_LIMIT,
-        chunkSize: REPLY_CHUNK_SIZE,
-        kinds: ALL_REPLY_KINDS,
-        addressCoordinates: discoveredCoords,
-      }),
-      nostr.fetchReactionsForEvents(discoveredPostIds, {
-        since,
-        forceRelay: fetchOpts.forceRelay,
-        maxTargets: VOTE_TARGET_LIMIT,
-      }),
-    ]);
-    for (const event of [...moreReplies, ...moreReactions]) {
-      if (event.pubkey === viewerPubkey) continue;
-      if (event.created_at < since) continue;
-      candidatesById.set(event.id, event);
-    }
-
-    const extraParentIds = new Set<string>();
-    for (const event of candidatesById.values()) {
-      const parentId = getNotificationParentId(event, coordToId);
-      if (parentId && !parentEvents.has(parentId)) extraParentIds.add(parentId);
-    }
-    if (extraParentIds.size > 0) {
-      const moreParents = await fetchEventsByIds(extraParentIds, fetchOpts);
-      for (const [id, event] of moreParents) {
-        parentEvents.set(id, event);
-        if (event.pubkey === viewerPubkey) userPosts.set(id, event);
-      }
-      userPostIds.clear();
-      for (const id of userPosts.keys()) userPostIds.add(id);
-      coordToId = buildCoordinateToEventId(userPosts.values());
-    }
-  }
-
-  const threadKindCache = new Map<string, number>();
-  const threadIds = new Set<string>();
-  for (const event of candidatesById.values()) {
-    const threadId = getRootThreadId(event);
-    if (threadId) threadIds.add(threadId);
-  }
-  await ensureThreadKinds(threadIds, threadKindCache);
-
+  const data = await fetchExpandedNotificationData(viewerPubkey, age, opts);
   return buildAllNotificationItems(
-    [...candidatesById.values()],
-    parentEvents,
-    threadKindCache,
+    [...data.candidatesById.values()],
+    data.parentEvents,
+    data.threadKindCache,
     viewerPubkey,
-    userPostIds,
-    coordToId,
-    since,
+    data.userPostIds,
+    data.coordToId,
+    data.since,
   );
 }
 
@@ -576,10 +664,18 @@ export async function fetchNotifications(
     return fetchBoardNotifications(viewerPubkey, age, opts);
   }
 
-  const [board, all] = await Promise.all([
-    fetchBoardNotifications(viewerPubkey, age, opts),
-    fetchAllNotifications(viewerPubkey, age, opts),
-  ]);
+  await eventCache.whenReady();
+  const data = await fetchExpandedNotificationData(viewerPubkey, age, opts);
+  const board = buildBoardNotificationsFromExpandedData(data, viewerPubkey);
+  const all = buildAllNotificationItems(
+    [...data.candidatesById.values()],
+    data.parentEvents,
+    data.threadKindCache,
+    viewerPubkey,
+    data.userPostIds,
+    data.coordToId,
+    data.since,
+  );
   const boardEventIds = new Set(board.map((item) => item.event.id));
   const extra = all.filter((item) => !boardEventIds.has(item.event.id));
   return [...board, ...extra].sort((a, b) => b.created_at - a.created_at);

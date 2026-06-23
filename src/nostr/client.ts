@@ -512,10 +512,9 @@ class NostrClient {
     const chunkSize = opts?.chunkSize ?? COMMENT_CHUNK;
     const forceRelay = opts?.forceRelay ?? false;
 
-    const fetchTagBatch = async (
-      tagKey: '#e' | '#a' | '#A',
-      values: string[],
-    ): Promise<void> => {
+    const relayFilters: Filter[] = [];
+
+    const collectTagBatch = (tagKey: '#e' | '#a' | '#A', values: string[]): void => {
       for (const chunk of chunkIds(values, chunkSize)) {
         const filter: Filter = {
           kinds,
@@ -534,15 +533,21 @@ class NostrClient {
           this.refreshFilterInBackground(filter);
           continue;
         }
-        const batch = await this.fetchFromRelays([filter]);
-        for (const e of batch) byId.set(e.id, e);
+        // Address-tag replies are rare; skip slow relay round-trips when cache has nothing.
+        if (tagKey !== '#e' && chunkCached.length === 0 && !forceRelay) continue;
+        relayFilters.push(filter);
       }
     };
 
-    if (ids.length > 0) await fetchTagBatch('#e', ids);
+    if (ids.length > 0) collectTagBatch('#e', ids);
     if (coordinates.length > 0) {
-      await fetchTagBatch('#a', coordinates);
-      await fetchTagBatch('#A', coordinates);
+      collectTagBatch('#a', coordinates);
+      collectTagBatch('#A', coordinates);
+    }
+
+    if (relayFilters.length > 0) {
+      const batch = await this.fetchFromRelays(relayFilters);
+      for (const e of batch) byId.set(e.id, e);
     }
 
     eventCache.putMany([...byId.values()]);
@@ -570,6 +575,8 @@ class NostrClient {
 
     const forceRelay = opts?.forceRelay ?? false;
 
+    const relayFilters: Filter[] = [];
+
     for (const chunk of chunkIds(ids, REACTION_CHUNK)) {
       const chunkSet = new Set(chunk);
       const chunkHasCache = [...byId.values()].some((r) => {
@@ -587,7 +594,11 @@ class NostrClient {
         this.refreshFilterInBackground(filter);
         continue;
       }
-      const batch = await this.fetchFromRelays([filter]);
+      relayFilters.push(filter);
+    }
+
+    if (relayFilters.length > 0) {
+      const batch = await this.fetchFromRelays(relayFilters);
       for (const r of batch) {
         if (reactionTargetId(r, idSet)) byId.set(r.id, r);
       }
