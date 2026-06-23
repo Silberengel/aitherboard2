@@ -527,11 +527,12 @@ class NostrClient {
   /** Batch-fetch kind 7 vote reactions for thread posts and replies. */
   async fetchReactionsForEvents(
     eventIds: string[],
-    opts?: { since?: number; forceRelay?: boolean },
+    opts?: { since?: number; forceRelay?: boolean; maxTargets?: number },
   ): Promise<Event[]> {
     await eventCache.whenReady();
 
-    const ids = [...new Set(eventIds)].slice(0, 100);
+    const maxTargets = opts?.maxTargets ?? 100;
+    const ids = [...new Set(eventIds)].slice(0, maxTargets);
     if (ids.length === 0) return [];
 
     const idSet = new Set(ids);

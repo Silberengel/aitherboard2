@@ -8,3 +8,8 @@ export function getCommentParentId(comment: Event, threadId: string): string | n
   if (parentTag?.[1]) return parentTag[1];
   return null;
 }
+
+/** Post id this comment replies to (parent comment, or the thread when replying to the OP). */
+export function getCommentReplyTargetId(comment: Event, threadId: string): string {
+  return getCommentParentId(comment, threadId) ?? threadId;
+}

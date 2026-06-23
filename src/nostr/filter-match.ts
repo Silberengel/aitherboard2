@@ -21,6 +21,7 @@ export function eventMatchesFilter(event: Event, filter: Filter): boolean {
   if (filter['#e']?.length && !referencesAnyTag(event, 'e', filter['#e'])) return false;
   if (filter['#E']?.length && !referencesAnyTag(event, 'E', filter['#E'])) return false;
   if (filter['#p']?.length && !referencesAnyTag(event, 'p', filter['#p'])) return false;
+  if (filter['#P']?.length && !referencesAnyTag(event, 'P', filter['#P'])) return false;
   if (filter['#t']?.length && !referencesAnyTag(event, 't', filter['#t'])) return false;
   return true;
 }

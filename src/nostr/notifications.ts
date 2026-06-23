@@ -1,5 +1,6 @@
-import type { Event } from 'nostr-tools';
+import type { Event, Filter } from 'nostr-tools';
 import { eventCache } from '../cache/event-cache';
+import { getCommentReplyTargetId } from './comments';
 import { KIND } from '../types';
 import { nostr } from './client';
 import {
@@ -22,10 +23,8 @@ export interface NotificationItem {
   targetId?: string;
 }
 
-const USER_POST_LIMIT = 200;
 const INBOX_LIMIT = 300;
-/** Larger chunks for inbox reply scans — fewer serial relay round-trips. */
-const REPLY_CHUNK_SIZE = 40;
+const VOTE_TARGET_LIMIT = 200;
 
 export type NotificationAge = QueryAge;
 
@@ -51,10 +50,6 @@ function chunk<T>(items: T[], size: number): T[][] {
 
 function getRootThreadId(event: Event): string | null {
   return event.tags.find((t) => t[0] === 'E' && t[1])?.[1] ?? null;
-}
-
-function referencesEvent(event: Event, targetId: string): boolean {
-  return event.tags.some((t) => (t[0] === 'e' || t[0] === 'E') && t[1] === targetId);
 }
 
 function hasPTag(event: Event, pubkey: string): boolean {
@@ -93,45 +88,41 @@ function isKind11Thread(threadId: string, threadKindCache: Map<string, number>):
   return threadKindCache.get(threadId) === KIND.THREAD;
 }
 
-function isBoardComment(event: Event, threadKindCache: Map<string, number>): boolean {
-  const rootId = getRootThreadId(event);
-  if (!rootId) return false;
-  const kind = threadKindCache.get(rootId);
-  return kind === KIND.THREAD;
+function loadCachedUserPosts(viewerPubkey: string, into: Map<string, Event>): void {
+  for (const kind of [KIND.THREAD, KIND.COMMENT] as const) {
+    for (const id of eventCache.idsByAuthorKind(viewerPubkey, kind)) {
+      if (into.has(id)) continue;
+      const cached = eventCache.peek(id);
+      if (cached) into.set(id, cached);
+    }
+  }
 }
 
 function buildNotificationItems(
   viewerPubkey: string,
-  userThreads: Event[],
-  userCommentsRaw: Event[],
+  userPosts: Map<string, Event>,
   mentionComments: Event[],
-  replyCandidates: Event[],
+  replyComments: Event[],
   voteCandidates: Event[],
   threadKindCache: Map<string, number>,
+  since: number,
 ): NotificationItem[] {
-  const userComments = userCommentsRaw.filter((c) => isBoardComment(c, threadKindCache));
-  const userPostIds = new Set<string>([
-    ...userThreads.map((t) => t.id),
-    ...userComments.map((c) => c.id),
-  ]);
-  const postById = new Map<string, Event>();
-  for (const post of [...userThreads, ...userComments]) postById.set(post.id, post);
-
+  const userPostIds = new Set(userPosts.keys());
   const items: NotificationItem[] = [];
   const seen = new Set<string>();
 
   function add(item: NotificationItem): void {
     if (seen.has(item.id)) return;
+    if (item.created_at < since) return;
     seen.add(item.id);
     items.push(item);
   }
 
-  for (const reply of replyCandidates) {
+  for (const reply of replyComments) {
     if (reply.pubkey === viewerPubkey) continue;
     if (reply.kind !== KIND.COMMENT) continue;
     const threadId = getRootThreadId(reply);
     if (!threadId || !isKind11Thread(threadId, threadKindCache)) continue;
-    if (![...userPostIds].some((id) => referencesEvent(reply, id))) continue;
 
     add({
       id: reply.id,
@@ -148,7 +139,6 @@ function buildNotificationItems(
     const threadId = getRootThreadId(mention);
     if (!threadId || !isKind11Thread(threadId, threadKindCache)) continue;
     if (!hasPTag(mention, viewerPubkey)) continue;
-    if ([...userPostIds].some((id) => referencesEvent(mention, id))) continue;
 
     add({
       id: mention.id,
@@ -159,13 +149,12 @@ function buildNotificationItems(
     });
   }
 
-  const postIdSet = new Set(userPostIds);
   for (const vote of voteCandidates) {
     if (vote.pubkey === viewerPubkey) continue;
     if (!normalizeVoteContent(vote.content)) continue;
-    const targetId = reactionTargetId(vote, postIdSet);
+    const targetId = reactionTargetId(vote, userPostIds);
     if (!targetId) continue;
-    const targetEvent = postById.get(targetId);
+    const targetEvent = userPosts.get(targetId);
     if (!targetEvent) continue;
 
     const threadId =
@@ -198,85 +187,86 @@ export async function fetchNotifications(
     cacheFirst: opts?.cacheFirst ?? false,
   };
 
-  const inboxEvents = await nostr.fetchEvents(
-    [
-      { kinds: [KIND.THREAD], authors: [viewerPubkey], limit: USER_POST_LIMIT },
-      { kinds: [KIND.COMMENT], authors: [viewerPubkey], limit: USER_POST_LIMIT },
-      { kinds: [KIND.COMMENT], '#p': [viewerPubkey], limit: INBOX_LIMIT, since },
-    ],
-    true,
-    fetchOpts,
-  );
-
-  const userThreads = inboxEvents
-    .filter((e) => e.kind === KIND.THREAD && e.pubkey === viewerPubkey)
-    .sort((a, b) => b.created_at - a.created_at)
-    .slice(0, USER_POST_LIMIT);
-  const userCommentsRaw = inboxEvents
-    .filter((e) => e.kind === KIND.COMMENT && e.pubkey === viewerPubkey)
-    .sort((a, b) => b.created_at - a.created_at)
-    .slice(0, USER_POST_LIMIT);
-  const mentionComments = inboxEvents
-    .filter(
-      (e) =>
-        e.kind === KIND.COMMENT &&
-        e.pubkey !== viewerPubkey &&
-        hasPTag(e, viewerPubkey) &&
-        e.created_at >= since,
-    )
-    .sort((a, b) => b.created_at - a.created_at)
-    .slice(0, INBOX_LIMIT);
-
-  const threadKindCache = new Map<string, number>();
-  for (const thread of userThreads) threadKindCache.set(thread.id, KIND.THREAD);
-
-  const rootIds = new Set<string>([
-    ...userThreads.map((t) => t.id),
-    ...userCommentsRaw.map(getRootThreadId).filter((id): id is string => !!id),
-  ]);
-
-  await ensureThreadKinds(rootIds, threadKindCache);
-
-  const userComments = userCommentsRaw.filter((c) => isBoardComment(c, threadKindCache));
-  const userPostIds = [
-    ...userThreads.map((t) => t.id),
-    ...userComments.map((c) => c.id),
+  const inboxFilters: Filter[] = [
+    { kinds: [KIND.COMMENT], '#p': [viewerPubkey], limit: INBOX_LIMIT, since },
+    { kinds: [KIND.COMMENT], '#P': [viewerPubkey], limit: INBOX_LIMIT, since },
   ];
 
-  const [replyCandidates, voteCandidates] =
-    userPostIds.length > 0
-      ? await Promise.all([
-          nostr.fetchRepliesToPosts(userPostIds, {
-            since,
-            forceRelay: fetchOpts.forceRelay,
-            limit: INBOX_LIMIT,
-            chunkSize: REPLY_CHUNK_SIZE,
-          }),
-          nostr.fetchReactionsForEvents(userPostIds, {
-            since,
-            forceRelay: fetchOpts.forceRelay,
-          }),
-        ])
-      : [[], []];
+  const inboxEvents = await nostr.fetchEvents(inboxFilters, true, fetchOpts);
 
-  const threadIdsToVerify = new Set<string>();
-  for (const reply of replyCandidates) {
-    const threadId = getRootThreadId(reply);
-    if (threadId) threadIdsToVerify.add(threadId);
+  const inboxById = new Map<string, Event>();
+  for (const event of inboxEvents) {
+    if (event.kind !== KIND.COMMENT) continue;
+    if (event.pubkey === viewerPubkey) continue;
+    if (event.created_at < since) continue;
+    inboxById.set(event.id, event);
   }
-  for (const mention of mentionComments) {
-    const threadId = getRootThreadId(mention);
+  const inboxComments = [...inboxById.values()];
+
+  const threadKindCache = new Map<string, number>();
+  const threadIdsToVerify = new Set<string>();
+  for (const comment of inboxComments) {
+    const threadId = getRootThreadId(comment);
     if (threadId) threadIdsToVerify.add(threadId);
   }
   await ensureThreadKinds(threadIdsToVerify, threadKindCache);
 
+  const boardInbox = inboxComments.filter((comment) => {
+    const threadId = getRootThreadId(comment);
+    return threadId != null && isKind11Thread(threadId, threadKindCache);
+  });
+
+  const targetIds = new Set<string>();
+  for (const comment of boardInbox) {
+    const threadId = getRootThreadId(comment)!;
+    targetIds.add(getCommentReplyTargetId(comment, threadId));
+  }
+
+  const userPosts = new Map<string, Event>();
+  if (targetIds.size > 0) {
+    const parents = await nostr.fetchEvents(
+      [{ ids: [...targetIds], limit: targetIds.size }],
+      true,
+      fetchOpts,
+    );
+    for (const event of parents) {
+      if (event.pubkey === viewerPubkey) userPosts.set(event.id, event);
+    }
+  }
+
+  loadCachedUserPosts(viewerPubkey, userPosts);
+
+  const replyComments: Event[] = [];
+  for (const comment of boardInbox) {
+    const threadId = getRootThreadId(comment)!;
+    const targetId = getCommentReplyTargetId(comment, threadId);
+    if (userPosts.has(targetId)) replyComments.push(comment);
+  }
+
+  const replyIds = new Set(replyComments.map((c) => c.id));
+  const mentionComments = boardInbox.filter(
+    (comment) => !replyIds.has(comment.id) && hasPTag(comment, viewerPubkey),
+  );
+
+  const voteTargetIds = [...userPosts.keys()].sort(
+    (a, b) => (userPosts.get(b)?.created_at ?? 0) - (userPosts.get(a)?.created_at ?? 0),
+  );
+  const voteCandidates =
+    voteTargetIds.length > 0
+      ? await nostr.fetchReactionsForEvents(voteTargetIds, {
+          since,
+          forceRelay: fetchOpts.forceRelay,
+          maxTargets: VOTE_TARGET_LIMIT,
+        })
+      : [];
+
   return buildNotificationItems(
     viewerPubkey,
-    userThreads,
-    userCommentsRaw,
+    userPosts,
     mentionComments,
-    replyCandidates,
+    replyComments,
     voteCandidates,
     threadKindCache,
+    since,
   );
 }

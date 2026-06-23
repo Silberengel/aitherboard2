@@ -30,6 +30,7 @@ export function summarizeFilter(filter: Filter): string {
   if (filter['#E']?.length) parts.push(`#E=${filter['#E'].length}`);
   if (filter['#e']?.length) parts.push(`#e=${filter['#e'].length}`);
   if (filter['#p']?.length) parts.push(`#p=${filter['#p'].length}`);
+  if (filter['#P']?.length) parts.push(`#P=${filter['#P'].length}`);
   if (filter['#k']?.length) parts.push(`#k=${filter['#k'].join(',')}`);
   if (filter.since != null) parts.push(`since=${filter.since}`);
   if (filter.until != null) parts.push(`until=${filter.until}`);
