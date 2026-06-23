@@ -58,6 +58,16 @@ export const CACHE_MAX_EVENTS = 3000;
 export const CACHE_MAX_AGE_MS = 180 * 24 * 60 * 60 * 1000; // ~6 months
 
 export const CLIENT_TAG = 'aitherboard';
+
+/** Clients known to handle kind-1111 replies to kind-1 notes (case-insensitive substring match on `client` tag). */
+export const KIND1111_REPLY_CLIENT_MATCHES = [
+  'jumble',
+  'amethyst',
+  'imwald',
+  'noornote',
+  'RelayTools-android',
+] as const;
+
 const CLIENT_TAG_PREF_KEY = 'aitherboard2_include_client_tag';
 
 export function loadClientTagPreference(): boolean {

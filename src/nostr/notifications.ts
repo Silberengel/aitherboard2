@@ -373,6 +373,7 @@ async function fetchExpandedNotificationData(
       ? nostr.fetchRepliesToPosts([...userPostIds], {
           since,
           forceRelay: fetchOpts.forceRelay,
+          cacheFirst: fetchOpts.cacheFirst,
           limit: INBOX_LIMIT,
           chunkSize: REPLY_CHUNK_SIZE,
           kinds: ALL_REPLY_KINDS,
@@ -383,6 +384,7 @@ async function fetchExpandedNotificationData(
       ? nostr.fetchReactionsForEvents([...userPostIds], {
           since,
           forceRelay: fetchOpts.forceRelay,
+          cacheFirst: fetchOpts.cacheFirst,
           maxTargets: VOTE_TARGET_LIMIT,
         })
       : Promise.resolve([]),
@@ -418,6 +420,7 @@ async function fetchExpandedNotificationData(
       nostr.fetchRepliesToPosts(discoveredPostIds, {
         since,
         forceRelay: fetchOpts.forceRelay,
+        cacheFirst: fetchOpts.cacheFirst,
         limit: INBOX_LIMIT,
         chunkSize: REPLY_CHUNK_SIZE,
         kinds: ALL_REPLY_KINDS,
@@ -426,6 +429,7 @@ async function fetchExpandedNotificationData(
       nostr.fetchReactionsForEvents(discoveredPostIds, {
         since,
         forceRelay: fetchOpts.forceRelay,
+        cacheFirst: fetchOpts.cacheFirst,
         maxTargets: VOTE_TARGET_LIMIT,
       }),
     ]);

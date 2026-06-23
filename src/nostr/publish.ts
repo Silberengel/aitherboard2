@@ -6,7 +6,7 @@ import { fetchRecipientInbox, getWriteRelays } from './relays';
 import { eventCache } from '../cache/event-cache';
 import { tombstoneEvents } from '../cache/tombstone-cache';
 import type { VoteContent } from './votes';
-import { CLIENT_TAG, KIND, normalizeBoardTag } from '../types';
+import { CLIENT_TAG, KIND, KIND1111_REPLY_CLIENT_MATCHES, normalizeBoardTag } from '../types';
 
 async function publishEvent(event: Event, extraInboxes: string[] = []): Promise<void> {
   const relays = await getWriteRelays(extraInboxes);
@@ -117,12 +117,32 @@ function directReplyTarget(ctx: ReplyContext): { id: string; pubkey: string; kin
   return ctx.parent ?? ctx.thread;
 }
 
-/** Kind 1 replies for kind-1 targets; kind 1111 comments for everything else. */
+function eventHasKind1111CapableClient(event: Event): boolean {
+  const clients = event.tags
+    .filter((t) => t[0] === 'client' && t[1])
+    .map((t) => t[1]!.toLowerCase());
+  if (clients.length === 0) return false;
+  return KIND1111_REPLY_CLIENT_MATCHES.some((match) => {
+    const needle = match.toLowerCase();
+    return clients.some((client) => client.includes(needle));
+  });
+}
+
+/** Kind 1 for most kind-1 targets; kind 1111 when the target note's client tag matches a known handler. */
+function useNoteReplyKind(ctx: ReplyContext): boolean {
+  const target = directReplyTarget(ctx);
+  if (target.kind !== KIND.NOTE) return false;
+  const event = eventCache.peek(target.id);
+  if (!event || event.kind !== KIND.NOTE) return true;
+  return !eventHasKind1111CapableClient(event);
+}
+
+/** Kind 1 replies for kind-1 targets unless the target client supports kind 1111; kind 1111 otherwise. */
 export async function buildReplyDraft(opts: ReplyContext): Promise<EventTemplate> {
-  const target = directReplyTarget(opts);
-  if (target.kind === KIND.NOTE) {
+  if (useNoteReplyKind(opts)) {
+    const target = directReplyTarget(opts);
     return buildNoteReplyTemplate({
-      parent: { id: target.id, pubkey: target.pubkey },
+      parent: target,
       content: opts.content,
       includeClientTag: opts.includeClientTag,
     });
@@ -130,12 +150,12 @@ export async function buildReplyDraft(opts: ReplyContext): Promise<EventTemplate
   return buildCommentTemplate(opts);
 }
 
-/** Kind 1 replies for kind-1 targets; kind 1111 comments for everything else. */
+/** Kind 1 replies for kind-1 targets unless the target client supports kind 1111; kind 1111 otherwise. */
 export async function publishReply(opts: ReplyContext): Promise<Event> {
-  const target = directReplyTarget(opts);
-  if (target.kind === KIND.NOTE) {
+  if (useNoteReplyKind(opts)) {
+    const target = directReplyTarget(opts);
     return publishNoteReply({
-      parent: { id: target.id, pubkey: target.pubkey },
+      parent: target,
       content: opts.content,
       includeClientTag: opts.includeClientTag,
     });
@@ -166,7 +186,7 @@ export async function buildNoteDraft(opts: {
 }
 
 async function buildNoteReplyTemplate(opts: {
-  parent: { id: string; pubkey: string };
+  parent: { id: string; pubkey: string; kind: number };
   content: string;
   includeClientTag?: boolean;
 }): Promise<EventTemplate> {
@@ -178,6 +198,7 @@ async function buildNoteReplyTemplate(opts: {
     created_at: Math.floor(Date.now() / 1000),
     tags: [
       ['e', opts.parent.id, relayHint, opts.parent.pubkey],
+      ['k', String(opts.parent.kind)],
       ['p', opts.parent.pubkey, relayHint],
       ...(await contentMentionTags(opts.content)),
       ...clientTags(opts.includeClientTag ?? false),
@@ -187,7 +208,7 @@ async function buildNoteReplyTemplate(opts: {
 }
 
 export async function buildNoteReplyDraft(opts: {
-  parent: { id: string; pubkey: string };
+  parent: { id: string; pubkey: string; kind: number };
   content: string;
   includeClientTag?: boolean;
 }): Promise<EventTemplate> {
@@ -238,7 +259,7 @@ export async function publishNote(opts: {
 }
 
 export async function publishNoteReply(opts: {
-  parent: { id: string; pubkey: string };
+  parent: { id: string; pubkey: string; kind: number };
   content: string;
   includeClientTag?: boolean;
 }): Promise<Event> {

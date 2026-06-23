@@ -1,6 +1,6 @@
 import type { Event } from 'nostr-tools';
 import { renderPostBodies } from '../content/render';
-import { buildEmojiLookup } from '../nostr/emoji';
+import { buildEmojiLookup, getEmojiResolver, type EmojiResolver } from '../nostr/emoji';
 import { getCommentParentId } from '../nostr/comments';
 import { nostr } from '../nostr/client';
 import {
@@ -626,7 +626,7 @@ export async function renderNotifications(root: HTMLElement): Promise<void> {
     }
   }
 
-  async function paintBoardItems(items: BoardNotificationItem[]): Promise<void> {
+  async function paintBoardItems(items: BoardNotificationItem[], loadGen: number): Promise<void> {
     const threadIds = [...new Set(items.map((i) => i.threadId))];
     const postItems = items.filter((i) => i.kind !== 'vote');
     const postEvents = postItems.map((i) => i.event);
@@ -642,57 +642,82 @@ export async function renderNotifications(root: HTMLElement): Promise<void> {
       ]),
     ];
 
-    const [threads, reactions, profiles, emoji] = await Promise.all([
-      nostr.fetchThreads(threadIds),
-      nostr.fetchReactionsForEvents(postIds),
-      nostr.fetchProfiles(pubkeys),
-      buildEmojiLookup(allContentEvents),
-    ]);
-    if (gen !== notificationsRenderGen) return;
+    async function renderBoard(data: {
+      threads: Map<string, Event>;
+      reactions: Event[];
+      profiles: Map<string, Event>;
+      emoji: EmojiResolver;
+    }): Promise<void> {
+      if (isStale(loadGen)) return;
 
-    const postIdSet = new Set(postIds);
-    const reactionsByTarget = indexReactionsByTarget(reactions, postIdSet);
-    const bodies = await renderPostBodies(allContentEvents, emoji);
-    const voteTargets = new Map(postEvents.map((e) => [e.id, e]));
+      const postIdSet = new Set(postIds);
+      const reactionsByTarget = indexReactionsByTarget(data.reactions, postIdSet);
+      const bodies = await renderPostBodies(allContentEvents, data.emoji);
+      if (isStale(loadGen)) return;
 
-    const replyForm = panel.querySelector('#notifications-reply-form');
-    if (!replyForm) {
-      listEl.insertAdjacentHTML('beforebegin', replyFormHtml());
+      const voteTargets = new Map(postEvents.map((e) => [e.id, e]));
+
+      const replyForm = panel.querySelector('#notifications-reply-form');
+      if (!replyForm) {
+        listEl.insertAdjacentHTML('beforebegin', replyFormHtml());
+      }
+
+      listEl.innerHTML =
+        items.length === 0
+          ? `<p class="muted">${emptyMessage('board')}</p>`
+          : items
+              .map((item) =>
+                item.kind === 'vote'
+                  ? renderVoteNotification(
+                      item,
+                      data.profiles,
+                      data.threads,
+                      notificationQuotePreview(item.targetEvent!),
+                    )
+                  : renderPostNotification(
+                      item,
+                      data.profiles,
+                      bodies,
+                      reactionsByTarget,
+                      postIdSet,
+                      viewerPubkey,
+                      data.threads,
+                    ),
+              )
+              .join('');
+
+      bindVoteButtons(panel, voteTargets, reactionsByTarget, postIdSet);
+      bindThreadInteractions(panel);
+      bindCopyNeventButtons(panel);
+      bindNotificationsReply(panel, items, data.threads, () => {
+        void loadList(age);
+      });
     }
 
-    listEl.innerHTML =
-      items.length === 0
-        ? `<p class="muted">${emptyMessage('board')}</p>`
-        : items
-            .map((item) =>
-              item.kind === 'vote'
-                ? renderVoteNotification(
-                    item,
-                    profiles,
-                    threads,
-                    notificationQuotePreview(item.targetEvent!),
-                  )
-                : renderPostNotification(
-                    item,
-                    profiles,
-                    bodies,
-                    reactionsByTarget,
-                    postIdSet,
-                    viewerPubkey,
-                    threads,
-                  ),
-            )
-            .join('');
-
-    bindVoteButtons(panel, voteTargets, reactionsByTarget, postIdSet);
-    bindThreadInteractions(panel);
-    bindCopyNeventButtons(panel);
-    bindNotificationsReply(panel, items, threads, () => {
-      void loadList(age);
+    await renderBoard({
+      threads: nostr.fetchThreadsFromCache(threadIds),
+      reactions: nostr.fetchReactionsFromCache(postIds),
+      profiles: nostr.fetchProfilesFromCache(pubkeys),
+      emoji: getEmojiResolver(allContentEvents),
     });
+    if (!isStale(loadGen)) setLoadStatus(null);
+
+    void (async () => {
+      try {
+        const [threads, reactions, profiles, emoji] = await Promise.all([
+          nostr.fetchThreads(threadIds),
+          nostr.fetchReactionsForEvents(postIds),
+          nostr.fetchProfiles(pubkeys),
+          buildEmojiLookup(allContentEvents),
+        ]);
+        await renderBoard({ threads, reactions, profiles, emoji });
+      } catch {
+        // keep cache render
+      }
+    })();
   }
 
-  async function paintExpandedItems(items: NotificationItem[]): Promise<void> {
+  async function paintExpandedItems(items: NotificationItem[], loadGen: number): Promise<void> {
     const boardItems = items.filter(isBoardScopedNotification);
     const extraItems = items.filter((item): item is AllNotificationItem => !isBoardScopedNotification(item));
     const sorted = [...items].sort((a, b) => b.created_at - a.created_at);
@@ -723,79 +748,108 @@ export async function renderNotifications(root: HTMLElement): Promise<void> {
       ]),
     ];
 
-    const [threads, reactions, profiles, emoji] = await Promise.all([
-      nostr.fetchThreads(threadIds),
-      nostr.fetchReactionsForEvents(postIds),
-      nostr.fetchProfiles(pubkeys),
-      buildEmojiLookup(uniqueContentEvents),
-    ]);
-    if (gen !== notificationsRenderGen) return;
+    async function renderExpanded(data: {
+      threads: Map<string, Event>;
+      reactions: Event[];
+      profiles: Map<string, Event>;
+      emoji: EmojiResolver;
+    }): Promise<void> {
+      if (isStale(loadGen)) return;
 
-    const postIdSet = new Set(postIds);
-    const reactionsByTarget = indexReactionsByTarget(reactions, postIdSet);
-    const bodies = await renderPostBodies(uniqueContentEvents, emoji);
-    const voteTargets = new Map(postEvents.map((e) => [e.id, e]));
+      const postIdSet = new Set(postIds);
+      const reactionsByTarget = indexReactionsByTarget(data.reactions, postIdSet);
+      const bodies = await renderPostBodies(uniqueContentEvents, data.emoji);
+      if (isStale(loadGen)) return;
 
-    const replyForm = panel.querySelector('#notifications-reply-form');
-    if (!replyForm) {
-      listEl.insertAdjacentHTML('beforebegin', replyFormHtml());
+      const voteTargets = new Map(postEvents.map((e) => [e.id, e]));
+
+      const replyForm = panel.querySelector('#notifications-reply-form');
+      if (!replyForm) {
+        listEl.insertAdjacentHTML('beforebegin', replyFormHtml());
+      }
+
+      const userPostIds = viewerCachedPostIds(viewerPubkey);
+
+      listEl.innerHTML =
+        sorted.length === 0
+          ? `<p class="muted">${emptyMessage('all')}</p>`
+          : sorted
+              .map((item) => {
+                if (isBoardScopedNotification(item)) {
+                  return item.kind === 'vote'
+                    ? renderVoteNotification(
+                        item,
+                        data.profiles,
+                        data.threads,
+                        notificationQuotePreview(item.targetEvent!),
+                      )
+                    : renderPostNotification(
+                        item,
+                        data.profiles,
+                        bodies,
+                        reactionsByTarget,
+                        postIdSet,
+                        viewerPubkey,
+                        data.threads,
+                      );
+                }
+                return renderAllNotificationCard(
+                  item,
+                  data.profiles,
+                  bodies,
+                  data.threads,
+                  true,
+                  viewerPubkey,
+                  userPostIds,
+                );
+              })
+              .join('');
+
+      bindVoteButtons(panel, voteTargets, reactionsByTarget, postIdSet);
+      bindThreadInteractions(panel);
+      bindCopyNeventButtons(panel);
+      bindNotificationsReply(panel, sorted, data.threads, () => {
+        void loadList(age);
+      });
     }
 
-    const userPostIds = viewerCachedPostIds(viewerPubkey);
-
-    listEl.innerHTML =
-      sorted.length === 0
-        ? `<p class="muted">${emptyMessage('all')}</p>`
-        : sorted
-            .map((item) => {
-              if (isBoardScopedNotification(item)) {
-                return item.kind === 'vote'
-                  ? renderVoteNotification(
-                      item,
-                      profiles,
-                      threads,
-                      notificationQuotePreview(item.targetEvent!),
-                    )
-                  : renderPostNotification(
-                      item,
-                      profiles,
-                      bodies,
-                      reactionsByTarget,
-                      postIdSet,
-                      viewerPubkey,
-                      threads,
-                    );
-              }
-              return renderAllNotificationCard(
-                item,
-                profiles,
-                bodies,
-                threads,
-                true,
-                viewerPubkey,
-                userPostIds,
-              );
-            })
-            .join('');
-
-    bindVoteButtons(panel, voteTargets, reactionsByTarget, postIdSet);
-    bindThreadInteractions(panel);
-    bindCopyNeventButtons(panel);
-    bindNotificationsReply(panel, sorted, threads, () => {
-      void loadList(age);
+    await renderExpanded({
+      threads: nostr.fetchThreadsFromCache(threadIds),
+      reactions: nostr.fetchReactionsFromCache(postIds),
+      profiles: nostr.fetchProfilesFromCache(pubkeys),
+      emoji: getEmojiResolver(uniqueContentEvents),
     });
+    if (!isStale(loadGen)) setLoadStatus(null);
+
+    void (async () => {
+      try {
+        const [threads, reactions, profiles, emoji] = await Promise.all([
+          nostr.fetchThreads(threadIds),
+          nostr.fetchReactionsForEvents(postIds),
+          nostr.fetchProfiles(pubkeys),
+          buildEmojiLookup(uniqueContentEvents),
+        ]);
+        await renderExpanded({ threads, reactions, profiles, emoji });
+      } catch {
+        // keep cache render
+      }
+    })();
   }
 
-  async function paintItems(items: NotificationItem[], paintScope: NotificationScope): Promise<void> {
+  async function paintItems(
+    items: NotificationItem[],
+    paintScope: NotificationScope,
+    loadGen: number,
+  ): Promise<void> {
     if (items.length > 0) {
       setLoadStatus(
         `Loading profiles and formatting ${items.length} cached notification${items.length === 1 ? '' : 's'}…`,
       );
     }
     if (paintScope === 'all') {
-      await paintExpandedItems(items);
+      await paintExpandedItems(items, loadGen);
     } else {
-      await paintBoardItems(items.filter(isBoardScopedNotification));
+      await paintBoardItems(items.filter(isBoardScopedNotification), loadGen);
     }
   }
 
@@ -815,7 +869,7 @@ export async function renderNotifications(root: HTMLElement): Promise<void> {
       notificationSnapshots.set(snapshotKey, items);
       if (gen !== notificationsRenderGen || loadGen !== listLoadGen) return false;
       if (!previous || !notificationItemsMatch(previous, items)) {
-        await paintItems(items, fetchScope);
+        await paintItems(items, fetchScope, loadGen);
       }
       return true;
     };
@@ -840,7 +894,7 @@ export async function renderNotifications(root: HTMLElement): Promise<void> {
     };
 
     if (snapshot) {
-      await paintItems(snapshot, fetchScope);
+      await paintItems(snapshot, fetchScope, loadGen);
       if (isStale(loadGen)) return;
       refreshInBackground(() => setLoadStatus(null));
       return;

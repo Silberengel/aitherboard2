@@ -485,11 +485,45 @@ class NostrClient {
   }
 
   /** Events referencing post ids (`#e`) and/or address coordinates (`#a` / `#A`). */
+  fetchProfilesFromCache(pubkeys: string[]): Map<string, Event> {
+    const unique = [...new Set(pubkeys)];
+    const fromCache = eventCache.getLatestByAuthors(KIND.METADATA, unique);
+    const map = new Map<string, Event>();
+    for (const pk of unique) {
+      const profile = fromCache.get(pk);
+      if (profile) map.set(pk, profile);
+    }
+    return map;
+  }
+
+  fetchThreadsFromCache(threadIds: string[]): Map<string, Event> {
+    const map = new Map<string, Event>();
+    for (const id of new Set(threadIds)) {
+      const cached = this.getCachedThread(id);
+      if (cached) map.set(id, cached);
+    }
+    return map;
+  }
+
+  fetchReactionsFromCache(
+    eventIds: string[],
+    opts?: { since?: number; maxTargets?: number },
+  ): Event[] {
+    const maxTargets = opts?.maxTargets ?? 100;
+    const ids = [...new Set(eventIds)].slice(0, maxTargets);
+    if (ids.length === 0) return [];
+    const idSet = new Set(ids);
+    return eventCache.getReactionsForTargets(idSet).filter(
+      (r) => opts?.since == null || r.created_at >= opts.since,
+    );
+  }
+
   async fetchRepliesToPosts(
     postIds: string[],
     opts?: {
       since?: number;
       forceRelay?: boolean;
+      cacheFirst?: boolean;
       limit?: number;
       chunkSize?: number;
       kinds?: number[];
@@ -511,6 +545,7 @@ class NostrClient {
     const limit = opts?.limit ?? 300;
     const chunkSize = opts?.chunkSize ?? COMMENT_CHUNK;
     const forceRelay = opts?.forceRelay ?? false;
+    const cacheFirst = opts?.cacheFirst ?? false;
 
     const relayFilters: Filter[] = [];
 
@@ -534,7 +569,7 @@ class NostrClient {
           continue;
         }
         // Address-tag replies are rare; skip slow relay round-trips when cache has nothing.
-        if (tagKey !== '#e' && chunkCached.length === 0 && !forceRelay) continue;
+        if (chunkCached.length === 0 && !forceRelay && (tagKey !== '#e' || cacheFirst)) continue;
         relayFilters.push(filter);
       }
     };
@@ -558,7 +593,7 @@ class NostrClient {
   /** Batch-fetch kind 7 vote reactions for thread posts and replies. */
   async fetchReactionsForEvents(
     eventIds: string[],
-    opts?: { since?: number; forceRelay?: boolean; maxTargets?: number },
+    opts?: { since?: number; forceRelay?: boolean; cacheFirst?: boolean; maxTargets?: number },
   ): Promise<Event[]> {
     await eventCache.whenReady();
 
@@ -574,6 +609,7 @@ class NostrClient {
     }
 
     const forceRelay = opts?.forceRelay ?? false;
+    const cacheFirst = opts?.cacheFirst ?? false;
 
     const relayFilters: Filter[] = [];
 
@@ -594,6 +630,7 @@ class NostrClient {
         this.refreshFilterInBackground(filter);
         continue;
       }
+      if (cacheFirst && !forceRelay) continue;
       relayFilters.push(filter);
     }
 
