@@ -3,12 +3,14 @@ import { KIND } from '../types';
 
 const KIND_LABEL: Record<number, string> = {
   [KIND.METADATA]: 'profile',
+  [KIND.CONTACT_LIST]: 'follow-list',
   [KIND.REACTION]: 'reaction',
   [KIND.THREAD]: 'thread',
   [KIND.COMMENT]: 'comment',
   [KIND.EVENT_DELETION]: 'deletion',
   [KIND.EMOJI_SET]: 'emoji-set',
   [KIND.EMOJI_PACK]: 'emoji-pack',
+  [KIND.BOOKMARK_LIST]: 'bookmark-list',
   [KIND.HTTP_AUTH]: 'http-auth',
   [KIND.RELAY_LIST]: 'relay-list',
   [KIND.BLOCKED_RELAYS]: 'blocked-relays',

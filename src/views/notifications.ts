@@ -10,6 +10,7 @@ import {
   loadNotificationScope,
   saveNotificationAge,
   saveNotificationScope,
+  viewerCachedPostIds,
   type AllNotificationItem,
   type BoardNotificationItem,
   type NotificationAge,
@@ -527,6 +528,8 @@ export async function renderNotifications(root: HTMLElement): Promise<void> {
       listEl.insertAdjacentHTML('beforebegin', replyFormHtml());
     }
 
+    const userPostIds = viewerCachedPostIds(viewerPubkey);
+
     listEl.innerHTML =
       sorted.length === 0
         ? `<p class="muted">${emptyMessage('all')}</p>`
@@ -550,7 +553,15 @@ export async function renderNotifications(root: HTMLElement): Promise<void> {
                       threads,
                     );
               }
-              return renderAllNotificationCard(item, profiles, bodies, threads, true);
+              return renderAllNotificationCard(
+                item,
+                profiles,
+                bodies,
+                threads,
+                true,
+                viewerPubkey,
+                userPostIds,
+              );
             })
             .join('');
 

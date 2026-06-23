@@ -9,6 +9,9 @@ import {
   classifyAllCardKind,
   getNotificationParentId,
   hasPTag,
+  listReferencesViewerCoordinate,
+  listReferencesViewerPost,
+  viewerInPubkeyList,
   type AllNotificationCardKind,
 } from './notification-target';
 import { KIND } from '../types';
@@ -146,6 +149,10 @@ function loadAllCachedUserPosts(viewerPubkey: string): Map<string, Event> {
   return map;
 }
 
+export function viewerCachedPostIds(viewerPubkey: string): Set<string> {
+  return new Set(loadAllCachedUserPosts(viewerPubkey).keys());
+}
+
 async function fetchEventsByIds(
   ids: Iterable<string>,
   fetchOpts: { forceRelay?: boolean; cacheFirst?: boolean },
@@ -262,6 +269,20 @@ function shouldIncludeAllInbox(
 ): boolean {
   if (event.pubkey === viewerPubkey) return false;
   if (event.kind === KIND.METADATA || event.kind === KIND.EVENT_DELETION) return false;
+  if (event.kind === KIND.CONTACT_LIST) return viewerInPubkeyList(event, viewerPubkey);
+  if (event.kind === KIND.MUTE_LIST) {
+    return hasPTag(event, viewerPubkey) || listReferencesViewerPost(event, userPostIds);
+  }
+  if (event.kind === KIND.BOOKMARK_LIST) {
+    return (
+      hasPTag(event, viewerPubkey) ||
+      listReferencesViewerPost(event, userPostIds) ||
+      listReferencesViewerCoordinate(event, viewerPubkey)
+    );
+  }
+  if (event.kind === KIND.PIN_LIST) {
+    return hasPTag(event, viewerPubkey) || listReferencesViewerPost(event, userPostIds);
+  }
   if (event.kind === KIND.REACTION && parentId && userPostIds.has(parentId)) return true;
   if (event.kind === KIND.ZAP_RECEIPT && hasPTag(event, viewerPubkey)) return true;
   if (parentId && userPostIds.has(parentId)) return true;

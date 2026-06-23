@@ -22,6 +22,12 @@ export type AllNotificationCardKind =
   | 'quote'
   | 'note'
   | 'zap'
+  | 'follow-list'
+  | 'mute-list'
+  | 'bookmark-list'
+  | 'pin-list'
+  | 'relay-list'
+  | 'blocked-relays-list'
   | 'generic';
 
 /** NIP-33-style `a` coordinates and informal variants some clients use for kind 1. */
@@ -106,6 +112,68 @@ export function hasPTag(event: Event, pubkey: string): boolean {
   return event.tags.some((t) => t[0] === 'p' && t[1] === pubkey);
 }
 
+/** True when a pubkey appears in legacy kind-3 JSON content or in `p` tags. */
+export function viewerInPubkeyList(event: Event, pubkey: string): boolean {
+  if (hasPTag(event, pubkey)) return true;
+  if (event.kind !== KIND.CONTACT_LIST) return false;
+  const raw = event.content.trim();
+  if (!raw.startsWith('[')) return false;
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    return Array.isArray(parsed) && parsed.some((entry) => entry === pubkey);
+  } catch {
+    return false;
+  }
+}
+
+/** True when a list event tags one of the viewer's cached posts. */
+export function listReferencesViewerPost(event: Event, userPostIds: Set<string>): boolean {
+  if (userPostIds.size === 0) return false;
+  for (const tag of event.tags) {
+    if ((tag[0] === 'e' || tag[0] === 'E') && tag[1] && userPostIds.has(tag[1])) return true;
+  }
+  return false;
+}
+
+/** True when a list `a` tag points at content authored by the viewer. */
+export function listReferencesViewerCoordinate(event: Event, viewerPubkey: string): boolean {
+  const needle = `:${viewerPubkey}:`;
+  return event.tags.some(
+    (tag) => (tag[0] === 'a' || tag[0] === 'A') && tag[1]?.includes(needle),
+  );
+}
+
+export function listNotificationSummary(
+  event: Event,
+  viewerPubkey: string,
+  userPostIds: Set<string> = new Set(),
+): string {
+  switch (event.kind) {
+    case KIND.CONTACT_LIST:
+      return viewerInPubkeyList(event, viewerPubkey)
+        ? 'Added you to their follow list'
+        : 'Updated their follow list';
+    case KIND.MUTE_LIST:
+      if (hasPTag(event, viewerPubkey)) return 'Added you to their mute list';
+      if (listReferencesViewerPost(event, userPostIds)) return 'Muted your post';
+      return 'Updated their mute list';
+    case KIND.BOOKMARK_LIST:
+      if (listReferencesViewerPost(event, userPostIds)) return 'Bookmarked your post';
+      if (listReferencesViewerCoordinate(event, viewerPubkey)) return 'Bookmarked your post';
+      if (hasPTag(event, viewerPubkey)) return 'Bookmarked one of your posts';
+      return 'Updated their bookmark list';
+    case KIND.PIN_LIST:
+      if (listReferencesViewerPost(event, userPostIds)) return 'Pinned your post';
+      return 'Updated their pin list';
+    case KIND.RELAY_LIST:
+      return 'Updated their relay list';
+    case KIND.BLOCKED_RELAYS:
+      return 'Updated their blocked relay list';
+    default:
+      return 'Updated their list';
+  }
+}
+
 export function referencesEventId(event: Event, targetId: string): boolean {
   return event.tags.some((t) => (t[0] === 'e' || t[0] === 'E' || t[0] === 'q') && t[1] === targetId);
 }
@@ -144,6 +212,12 @@ export function classifyAllCardKind(
     }
     return 'note';
   }
+  if (event.kind === KIND.CONTACT_LIST) return 'follow-list';
+  if (event.kind === KIND.MUTE_LIST) return 'mute-list';
+  if (event.kind === KIND.BOOKMARK_LIST) return 'bookmark-list';
+  if (event.kind === KIND.PIN_LIST) return 'pin-list';
+  if (event.kind === KIND.RELAY_LIST) return 'relay-list';
+  if (event.kind === KIND.BLOCKED_RELAYS) return 'blocked-relays-list';
   return 'generic';
 }
 
@@ -167,6 +241,18 @@ export function cardKindLabel(kind: AllNotificationCardKind): string {
       return 'Quote';
     case 'note':
       return 'Note';
+    case 'follow-list':
+      return 'Follow list';
+    case 'mute-list':
+      return 'Mute list';
+    case 'bookmark-list':
+      return 'Bookmarks';
+    case 'pin-list':
+      return 'Pin list';
+    case 'relay-list':
+      return 'Relay list';
+    case 'blocked-relays-list':
+      return 'Blocked relays';
     default:
       return 'Event';
   }

@@ -10,13 +10,16 @@ export const KIND = {
   REACTION: 7,
   METADATA: 0,
   EVENT_DELETION: 5,
+  CONTACT_LIST: 3,
   ZAP_RECEIPT: 9735,
   EMOJI_SET: 10030,
   EMOJI_PACK: 30030,
+  BOOKMARK_LIST: 30003,
   HTTP_AUTH: 27235,
   RELAY_LIST: 10002,
   BLOCKED_RELAYS: 10006,
   MUTE_LIST: 10000,
+  PIN_LIST: 10001,
 } as const;
 
 export type SortMode = 'bump' | 'new' | 'top';

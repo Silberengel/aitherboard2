@@ -4,6 +4,7 @@ import { jumbleNoteUrl } from '../nostr/jumble-links';
 import {
   cardKindLabel,
   extractDisplayFields,
+  listNotificationSummary,
   repostedKindTag,
   zapAmountMsats,
 } from '../nostr/notification-target';
@@ -182,6 +183,20 @@ function renderRepostCard(
   </article>`;
 }
 
+function renderListCard(
+  item: AllNotificationItem,
+  profiles: Map<string, Event>,
+  summary: string,
+  showReply = false,
+): string {
+  return `<article class="notification-card notification-card-list" id="notification-${escapeHtml(item.id)}">
+    ${respondingToBanner(item)}
+    ${cardHeadHtml(item, profiles, undefined, showReply)}
+    <p class="notification-card-body">${escapeHtml(summary)}</p>
+    ${jsonAccordionHtml(item.event)}
+  </article>`;
+}
+
 function renderGenericCard(
   item: AllNotificationItem,
   profiles: Map<string, Event>,
@@ -201,6 +216,8 @@ export function renderAllNotificationCard(
   bodies: Map<string, string>,
   threads: Map<string, Event>,
   showReply = false,
+  viewerPubkey = '',
+  userPostIds: Set<string> = new Set(),
 ): string {
   const bodyHtml = bodies.get(item.event.id) ?? previewFieldsHtml(item.event);
   const parentPreview = item.parentEvent ? notificationQuotePreview(item.parentEvent) : undefined;
@@ -220,6 +237,18 @@ export function renderAllNotificationCard(
     case 'quote':
     case 'note':
       return renderNoteCard(item, profiles, bodyHtml, showReply);
+    case 'follow-list':
+    case 'mute-list':
+    case 'bookmark-list':
+    case 'pin-list':
+    case 'relay-list':
+    case 'blocked-relays-list':
+      return renderListCard(
+        item,
+        profiles,
+        listNotificationSummary(item.event, viewerPubkey, userPostIds),
+        showReply,
+      );
     default:
       return renderGenericCard(item, profiles, showReply);
   }
