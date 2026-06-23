@@ -62,7 +62,6 @@ export const CLIENT_TAG = 'aitherboard';
 /** Clients known to handle kind-1111 replies to kind-1 notes (case-insensitive substring match on `client` tag). */
 export const KIND1111_REPLY_CLIENT_MATCHES = [
   'aitherboard',
-  'Dark Wisp',
   'jumble',
   'amethyst',
   'imwald',
