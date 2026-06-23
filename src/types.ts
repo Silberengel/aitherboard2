@@ -2,11 +2,15 @@ import type { Event } from 'nostr-tools';
 import { readLocalStorage, writeLocalStorage } from './cache/local-store';
 
 export const KIND = {
+  NOTE: 1,
+  REPOST: 6,
+  GENERIC_REPOST: 16,
   THREAD: 11,
   COMMENT: 1111,
   REACTION: 7,
   METADATA: 0,
   EVENT_DELETION: 5,
+  ZAP_RECEIPT: 9735,
   EMOJI_SET: 10030,
   EMOJI_PACK: 30030,
   HTTP_AUTH: 27235,
@@ -37,12 +41,12 @@ export interface AppSettings {
 }
 
 export const DEFAULT_RELAYS = [
-  'wss://relay.damus.io',
   'wss://nos.lol',
   'wss://nostr.mom',
   'wss://nostr.land',
   'wss://thecitadel.nostr1.com',
-  'wss://nostr21.com'
+  'wss://nostr21.com',
+  'wss://freelay.sovbit.host',
 ];
 
 export const DEFAULT_MEDIA_UPLOAD_SERVER = 'https://nostr.build';

@@ -1,6 +1,16 @@
 import type { Event, Filter } from 'nostr-tools';
+import { readLocalStorage, writeLocalStorage } from '../cache/local-store';
 import { eventCache } from '../cache/event-cache';
 import { getCommentReplyTargetId } from './comments';
+import {
+  addressCoordinatesForPosts,
+  buildCoordinateToEventId,
+  CACHED_AUTHOR_KINDS,
+  classifyAllCardKind,
+  getNotificationParentId,
+  hasPTag,
+  type AllNotificationCardKind,
+} from './notification-target';
 import { KIND } from '../types';
 import { nostr } from './client';
 import {
@@ -11,24 +21,44 @@ import {
 } from './query-age';
 import { normalizeVoteContent, reactionTargetId } from './votes';
 
-export type NotificationKind = 'reply' | 'mention' | 'vote';
+export type NotificationScope = 'board' | 'all';
 
-export interface NotificationItem {
+export type BoardNotificationKind = 'reply' | 'mention' | 'vote';
+
+export interface BoardNotificationItem {
+  scope: 'board';
   id: string;
-  kind: NotificationKind;
+  kind: BoardNotificationKind;
   created_at: number;
   event: Event;
+  parentId: string;
   threadId: string;
   targetEvent?: Event;
   targetId?: string;
 }
 
+export interface AllNotificationItem {
+  scope: 'all';
+  id: string;
+  cardKind: AllNotificationCardKind;
+  created_at: number;
+  event: Event;
+  parentId: string;
+  parentEvent?: Event;
+  threadId?: string;
+}
+
+export type NotificationItem = BoardNotificationItem | AllNotificationItem;
+
 const INBOX_LIMIT = 300;
 const VOTE_TARGET_LIMIT = 200;
+const REPLY_CHUNK_SIZE = 40;
+const ALL_REPLY_KINDS = [KIND.NOTE, KIND.REPOST, KIND.GENERIC_REPOST, KIND.COMMENT];
 
 export type NotificationAge = QueryAge;
 
 const NOTIFICATION_AGE_KEY = 'aitherboard2_notification_age';
+const NOTIFICATION_SCOPE_KEY = 'aitherboard2_notification_scope';
 
 export function loadNotificationAge(): NotificationAge {
   return loadQueryAge(NOTIFICATION_AGE_KEY);
@@ -36,6 +66,15 @@ export function loadNotificationAge(): NotificationAge {
 
 export function saveNotificationAge(age: NotificationAge): void {
   saveQueryAge(NOTIFICATION_AGE_KEY, age);
+}
+
+export function loadNotificationScope(): NotificationScope {
+  const raw = readLocalStorage(NOTIFICATION_SCOPE_KEY);
+  return raw === 'all' ? 'all' : 'board';
+}
+
+export function saveNotificationScope(scope: NotificationScope): void {
+  writeLocalStorage(NOTIFICATION_SCOPE_KEY, scope);
 }
 
 export function notificationSinceForAge(age: NotificationAge): number {
@@ -50,10 +89,6 @@ function chunk<T>(items: T[], size: number): T[][] {
 
 function getRootThreadId(event: Event): string | null {
   return event.tags.find((t) => t[0] === 'E' && t[1])?.[1] ?? null;
-}
-
-function hasPTag(event: Event, pubkey: string): boolean {
-  return event.tags.some((t) => t[0] === 'p' && t[1] === pubkey);
 }
 
 async function ensureThreadKinds(threadIds: Iterable<string>, threadKindCache: Map<string, number>): Promise<void> {
@@ -88,7 +123,7 @@ function isKind11Thread(threadId: string, threadKindCache: Map<string, number>):
   return threadKindCache.get(threadId) === KIND.THREAD;
 }
 
-function loadCachedUserPosts(viewerPubkey: string, into: Map<string, Event>): void {
+function loadCachedBoardPosts(viewerPubkey: string, into: Map<string, Event>): void {
   for (const kind of [KIND.THREAD, KIND.COMMENT] as const) {
     for (const id of eventCache.idsByAuthorKind(viewerPubkey, kind)) {
       if (into.has(id)) continue;
@@ -98,20 +133,56 @@ function loadCachedUserPosts(viewerPubkey: string, into: Map<string, Event>): vo
   }
 }
 
-function buildNotificationItems(
+function loadAllCachedUserPosts(viewerPubkey: string): Map<string, Event> {
+  const map = new Map<string, Event>();
+  for (const kind of CACHED_AUTHOR_KINDS) {
+    for (const id of eventCache.idsByAuthorKind(viewerPubkey, kind)) {
+      if (map.has(id)) continue;
+      const cached = eventCache.peek(id);
+      if (cached) map.set(id, cached);
+    }
+  }
+  return map;
+}
+
+async function fetchEventsByIds(
+  ids: Iterable<string>,
+  fetchOpts: { forceRelay?: boolean; cacheFirst?: boolean },
+): Promise<Map<string, Event>> {
+  const unique = [...new Set(ids)];
+  const map = new Map<string, Event>();
+  if (unique.length === 0) return map;
+
+  for (const batch of chunk(unique, 50)) {
+    const events = await nostr.fetchEvents([{ ids: batch, limit: batch.length }], true, fetchOpts);
+    for (const event of events) map.set(event.id, event);
+  }
+  return map;
+}
+
+function boardReplyTargetId(
+  comment: Event,
+  threadId: string,
+  coordToId: Map<string, string>,
+): string {
+  return getNotificationParentId(comment, coordToId) ?? getCommentReplyTargetId(comment, threadId);
+}
+
+function buildBoardNotificationItems(
   viewerPubkey: string,
   userPosts: Map<string, Event>,
   mentionComments: Event[],
   replyComments: Event[],
   voteCandidates: Event[],
   threadKindCache: Map<string, number>,
+  coordToId: Map<string, string>,
   since: number,
-): NotificationItem[] {
+): BoardNotificationItem[] {
   const userPostIds = new Set(userPosts.keys());
-  const items: NotificationItem[] = [];
+  const items: BoardNotificationItem[] = [];
   const seen = new Set<string>();
 
-  function add(item: NotificationItem): void {
+  function add(item: BoardNotificationItem): void {
     if (seen.has(item.id)) return;
     if (item.created_at < since) return;
     seen.add(item.id);
@@ -120,31 +191,36 @@ function buildNotificationItems(
 
   for (const reply of replyComments) {
     if (reply.pubkey === viewerPubkey) continue;
-    if (reply.kind !== KIND.COMMENT) continue;
     const threadId = getRootThreadId(reply);
     if (!threadId || !isKind11Thread(threadId, threadKindCache)) continue;
+    const parentId = boardReplyTargetId(reply, threadId, coordToId);
+    if (!userPosts.has(parentId)) continue;
 
     add({
+      scope: 'board',
       id: reply.id,
       kind: 'reply',
       created_at: reply.created_at,
       event: reply,
+      parentId,
       threadId,
     });
   }
 
   for (const mention of mentionComments) {
     if (mention.pubkey === viewerPubkey) continue;
-    if (mention.kind !== KIND.COMMENT) continue;
     const threadId = getRootThreadId(mention);
     if (!threadId || !isKind11Thread(threadId, threadKindCache)) continue;
     if (!hasPTag(mention, viewerPubkey)) continue;
+    const parentId = getNotificationParentId(mention, coordToId) ?? threadId;
 
     add({
+      scope: 'board',
       id: mention.id,
       kind: 'mention',
       created_at: mention.created_at,
       event: mention,
+      parentId,
       threadId,
     });
   }
@@ -162,10 +238,12 @@ function buildNotificationItems(
     if (!threadId) continue;
 
     add({
+      scope: 'board',
       id: vote.id,
       kind: 'vote',
       created_at: vote.created_at,
       event: vote,
+      parentId: targetId,
       threadId,
       targetEvent,
       targetId,
@@ -175,11 +253,65 @@ function buildNotificationItems(
   return items.sort((a, b) => b.created_at - a.created_at);
 }
 
-export async function fetchNotifications(
+function shouldIncludeAllInbox(
+  event: Event,
+  viewerPubkey: string,
+  userPostIds: Set<string>,
+  parentId: string | null,
+): boolean {
+  if (event.pubkey === viewerPubkey) return false;
+  if (event.kind === KIND.METADATA || event.kind === KIND.EVENT_DELETION) return false;
+  if (event.kind === KIND.REACTION && parentId && userPostIds.has(parentId)) return true;
+  if (event.kind === KIND.ZAP_RECEIPT && hasPTag(event, viewerPubkey)) return true;
+  if (parentId && userPostIds.has(parentId)) return true;
+  if (hasPTag(event, viewerPubkey)) return true;
+  return false;
+}
+
+function buildAllNotificationItems(
+  candidates: Event[],
+  parentEvents: Map<string, Event>,
+  threadKindCache: Map<string, number>,
+  viewerPubkey: string,
+  userPostIds: Set<string>,
+  coordToId: Map<string, string>,
+  since: number,
+): AllNotificationItem[] {
+  const items: AllNotificationItem[] = [];
+  const seen = new Set<string>();
+
+  for (const event of candidates) {
+    if (seen.has(event.id)) continue;
+    if (event.created_at < since) continue;
+
+    const parentId = getNotificationParentId(event, coordToId);
+    if (!parentId) continue;
+    if (!shouldIncludeAllInbox(event, viewerPubkey, userPostIds, parentId)) continue;
+
+    const threadId = getRootThreadId(event) ?? undefined;
+    const threadIsKind11 = threadId != null && isKind11Thread(threadId, threadKindCache);
+
+    seen.add(event.id);
+    items.push({
+      scope: 'all',
+      id: event.id,
+      cardKind: classifyAllCardKind(event, threadIsKind11),
+      created_at: event.created_at,
+      event,
+      parentId,
+      parentEvent: parentEvents.get(parentId),
+      threadId: threadIsKind11 ? threadId : undefined,
+    });
+  }
+
+  return items.sort((a, b) => b.created_at - a.created_at);
+}
+
+export async function fetchBoardNotifications(
   viewerPubkey: string,
   age: NotificationAge = '30d',
   opts?: { forceRelay?: boolean; cacheFirst?: boolean },
-): Promise<NotificationItem[]> {
+): Promise<BoardNotificationItem[]> {
   await eventCache.whenReady();
   const since = notificationSinceForAge(age);
   const fetchOpts = {
@@ -187,21 +319,39 @@ export async function fetchNotifications(
     cacheFirst: opts?.cacheFirst ?? false,
   };
 
-  const inboxFilters: Filter[] = [
-    { kinds: [KIND.COMMENT], '#p': [viewerPubkey], limit: INBOX_LIMIT, since },
-    { kinds: [KIND.COMMENT], '#P': [viewerPubkey], limit: INBOX_LIMIT, since },
-  ];
+  const userPosts = new Map<string, Event>();
+  loadCachedBoardPosts(viewerPubkey, userPosts);
+  const addressCoordinates = addressCoordinatesForPosts(userPosts.values());
 
-  const inboxEvents = await nostr.fetchEvents(inboxFilters, true, fetchOpts);
+  const [inboxEvents, eReplyComments] = await Promise.all([
+    nostr.fetchEvents(
+      [
+        { kinds: [KIND.COMMENT], '#p': [viewerPubkey], limit: INBOX_LIMIT, since },
+        { kinds: [KIND.COMMENT], '#P': [viewerPubkey], limit: INBOX_LIMIT, since },
+      ] as Filter[],
+      true,
+      fetchOpts,
+    ),
+    userPosts.size > 0 || addressCoordinates.length > 0
+      ? nostr.fetchRepliesToPosts([...userPosts.keys()], {
+          since,
+          forceRelay: fetchOpts.forceRelay,
+          limit: INBOX_LIMIT,
+          chunkSize: REPLY_CHUNK_SIZE,
+          kinds: [KIND.COMMENT],
+          addressCoordinates,
+        })
+      : Promise.resolve([]),
+  ]);
 
-  const inboxById = new Map<string, Event>();
-  for (const event of inboxEvents) {
+  const commentById = new Map<string, Event>();
+  for (const event of [...inboxEvents, ...eReplyComments]) {
     if (event.kind !== KIND.COMMENT) continue;
     if (event.pubkey === viewerPubkey) continue;
     if (event.created_at < since) continue;
-    inboxById.set(event.id, event);
+    commentById.set(event.id, event);
   }
-  const inboxComments = [...inboxById.values()];
+  const inboxComments = [...commentById.values()];
 
   const threadKindCache = new Map<string, number>();
   const threadIdsToVerify = new Set<string>();
@@ -216,30 +366,27 @@ export async function fetchNotifications(
     return threadId != null && isKind11Thread(threadId, threadKindCache);
   });
 
+  let coordToId = buildCoordinateToEventId(userPosts.values());
+
   const targetIds = new Set<string>();
   for (const comment of boardInbox) {
     const threadId = getRootThreadId(comment)!;
-    targetIds.add(getCommentReplyTargetId(comment, threadId));
+    targetIds.add(boardReplyTargetId(comment, threadId, coordToId));
   }
 
-  const userPosts = new Map<string, Event>();
   if (targetIds.size > 0) {
-    const parents = await nostr.fetchEvents(
-      [{ ids: [...targetIds], limit: targetIds.size }],
-      true,
-      fetchOpts,
-    );
-    for (const event of parents) {
-      if (event.pubkey === viewerPubkey) userPosts.set(event.id, event);
+    const parents = await fetchEventsByIds(targetIds, fetchOpts);
+    for (const [id, event] of parents) {
+      if (event.pubkey === viewerPubkey) userPosts.set(id, event);
     }
   }
 
-  loadCachedUserPosts(viewerPubkey, userPosts);
+  coordToId = buildCoordinateToEventId(userPosts.values());
 
   const replyComments: Event[] = [];
   for (const comment of boardInbox) {
     const threadId = getRootThreadId(comment)!;
-    const targetId = getCommentReplyTargetId(comment, threadId);
+    const targetId = boardReplyTargetId(comment, threadId, coordToId);
     if (userPosts.has(targetId)) replyComments.push(comment);
   }
 
@@ -260,13 +407,114 @@ export async function fetchNotifications(
         })
       : [];
 
-  return buildNotificationItems(
+  return buildBoardNotificationItems(
     viewerPubkey,
     userPosts,
     mentionComments,
     replyComments,
     voteCandidates,
     threadKindCache,
+    coordToId,
     since,
   );
+}
+
+export async function fetchAllNotifications(
+  viewerPubkey: string,
+  age: NotificationAge = '30d',
+  opts?: { forceRelay?: boolean; cacheFirst?: boolean },
+): Promise<AllNotificationItem[]> {
+  await eventCache.whenReady();
+  const since = notificationSinceForAge(age);
+  const fetchOpts = {
+    forceRelay: opts?.forceRelay ?? false,
+    cacheFirst: opts?.cacheFirst ?? false,
+  };
+
+  const userPosts = loadAllCachedUserPosts(viewerPubkey);
+  const userPostIds = new Set(userPosts.keys());
+  let coordToId = buildCoordinateToEventId(userPosts.values());
+  const addressCoordinates = addressCoordinatesForPosts(userPosts.values());
+
+  const [pInbox, zaps, eReplies, reactions] = await Promise.all([
+    nostr.fetchEvents([{ '#p': [viewerPubkey], limit: INBOX_LIMIT, since }] as Filter[], true, fetchOpts),
+    nostr.fetchEvents(
+      [{ kinds: [KIND.ZAP_RECEIPT], '#p': [viewerPubkey], limit: INBOX_LIMIT, since }],
+      true,
+      fetchOpts,
+    ),
+    userPostIds.size > 0 || addressCoordinates.length > 0
+      ? nostr.fetchRepliesToPosts([...userPostIds], {
+          since,
+          forceRelay: fetchOpts.forceRelay,
+          limit: INBOX_LIMIT,
+          chunkSize: REPLY_CHUNK_SIZE,
+          kinds: ALL_REPLY_KINDS,
+          addressCoordinates,
+        })
+      : Promise.resolve([]),
+    userPostIds.size > 0
+      ? nostr.fetchReactionsForEvents([...userPostIds], {
+          since,
+          forceRelay: fetchOpts.forceRelay,
+          maxTargets: VOTE_TARGET_LIMIT,
+        })
+      : Promise.resolve([]),
+  ]);
+
+  const candidatesById = new Map<string, Event>();
+  for (const event of [...pInbox, ...zaps, ...eReplies, ...reactions]) {
+    if (event.pubkey === viewerPubkey) continue;
+    if (event.created_at < since) continue;
+    candidatesById.set(event.id, event);
+  }
+
+  const parentIds = new Set<string>();
+  for (const event of candidatesById.values()) {
+    const parentId = getNotificationParentId(event, coordToId);
+    if (parentId) parentIds.add(parentId);
+  }
+
+  const parentEvents = await fetchEventsByIds(parentIds, fetchOpts);
+  for (const [id, event] of parentEvents) {
+    if (event.pubkey === viewerPubkey) userPosts.set(id, event);
+  }
+  userPostIds.clear();
+  for (const id of userPosts.keys()) userPostIds.add(id);
+  coordToId = buildCoordinateToEventId(userPosts.values());
+
+  const threadKindCache = new Map<string, number>();
+  const threadIds = new Set<string>();
+  for (const event of candidatesById.values()) {
+    const threadId = getRootThreadId(event);
+    if (threadId) threadIds.add(threadId);
+  }
+  await ensureThreadKinds(threadIds, threadKindCache);
+
+  return buildAllNotificationItems(
+    [...candidatesById.values()],
+    parentEvents,
+    threadKindCache,
+    viewerPubkey,
+    userPostIds,
+    coordToId,
+    since,
+  );
+}
+
+export async function fetchNotifications(
+  viewerPubkey: string,
+  age: NotificationAge = '30d',
+  opts?: { forceRelay?: boolean; cacheFirst?: boolean; scope?: NotificationScope },
+): Promise<NotificationItem[]> {
+  const scope = opts?.scope ?? 'board';
+  if (scope === 'all') {
+    return fetchAllNotifications(viewerPubkey, age, opts);
+  }
+  return fetchBoardNotifications(viewerPubkey, age, opts);
+}
+
+/** Board-only: kind 11 threads and kind 1111 comments whose root is kind 11. */
+export function isBoardScopedNotification(item: NotificationItem): item is BoardNotificationItem {
+  return item.scope === 'board';
 }

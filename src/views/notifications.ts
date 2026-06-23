@@ -6,9 +6,13 @@ import { nostr } from '../nostr/client';
 import {
   fetchNotifications,
   loadNotificationAge,
+  loadNotificationScope,
   saveNotificationAge,
+  saveNotificationScope,
+  type AllNotificationItem,
+  type BoardNotificationItem,
   type NotificationAge,
-  type NotificationItem,
+  type NotificationScope,
 } from '../nostr/notifications';
 import { queryAgeSelectHtml, QUERY_AGE_OPTIONS } from '../nostr/query-age';
 import { publishComment, buildCommentDraft } from '../nostr/publish';
@@ -33,6 +37,11 @@ import { bindMentionAutocomplete } from './mention-autocomplete';
 import { bindComposePreview, composePreviewButtonsHtml, type ComposeDraftResult } from './compose-preview';
 import { bindReplyToDelegation } from './forms';
 import { authorBadgeHtml, renderPostHeader } from './post-ui';
+import {
+  allInboxContentEvents,
+  renderAllNotificationCard,
+  respondingToHtml,
+} from './notification-cards';
 
 function voteLabel(vote: Event): string {
   const v = normalizeVoteContent(vote.content);
@@ -42,7 +51,7 @@ function voteLabel(vote: Event): string {
 }
 
 function renderVoteNotification(
-  item: NotificationItem,
+  item: BoardNotificationItem,
   profiles: Map<string, Event>,
   threads: Map<string, Event>,
   targetPreview: string,
@@ -54,6 +63,7 @@ function renderVoteNotification(
 
   return `
     <article class="notification notification-vote" id="notification-${escapeHtml(item.id)}">
+      ${respondingToHtml(item.parentId)}
       <div class="notification-vote-head">
         <span class="vote-indicator mono">${normalizeVoteContent(item.event.content) === '+' ? '▲' : '▼'}</span>
         ${authorBadgeHtml(profiles.get(item.event.pubkey), item.event.pubkey)}
@@ -73,7 +83,7 @@ function renderVoteNotification(
 }
 
 function renderPostNotification(
-  item: NotificationItem,
+  item: BoardNotificationItem,
   profiles: Map<string, Event>,
   bodies: Map<string, string>,
   reactionsByTarget: Map<string, Event[]>,
@@ -93,6 +103,7 @@ function renderPostNotification(
 
   return `
     <article class="post reply notification-post" id="post-${escapeHtml(event.id)}" data-thread-id="${escapeHtml(item.threadId)}">
+      ${respondingToHtml(item.parentId)}
       ${renderPostHeader(
         event,
         profiles,
@@ -143,7 +154,7 @@ type ReplyTarget = { id: string; pubkey: string; kind: number; label: string; th
 
 function bindNotificationsReply(
   root: ParentNode,
-  items: NotificationItem[],
+  items: BoardNotificationItem[],
   threads: Map<string, Event>,
   onSuccess: () => void,
 ): void {
@@ -305,9 +316,17 @@ function bindNotificationsReply(
 
 let notificationsRenderGen = 0;
 
+function emptyMessage(scope: NotificationScope): string {
+  if (scope === 'all') {
+    return 'Nothing in this period — replies, mentions, reactions, zaps, and notes will show up here.';
+  }
+  return 'Nothing in this period — replies, mentions, and votes on your board posts will show up here.';
+}
+
 export async function renderNotifications(root: HTMLElement): Promise<void> {
   const gen = ++notificationsRenderGen;
   let age = loadNotificationAge();
+  let scope = loadNotificationScope();
 
   root.innerHTML = `
     <header class="site-header compact">
@@ -315,8 +334,14 @@ export async function renderNotifications(root: HTMLElement): Promise<void> {
     </header>
     <main>
       <section class="panel">
-        <h2>Notifications</h2>
-        ${queryAgeSelectHtml(age, 'notification-age')}
+        <div class="notification-toolbar">
+          <h2>Notifications</h2>
+          <div class="notification-toolbar-actions">
+            ${queryAgeSelectHtml(age, 'notification-age')}
+            <button type="button" id="notification-scope-btn" class="btn-subtle"></button>
+          </div>
+        </div>
+        <p class="notification-scope-hint muted" id="notification-scope-hint"></p>
         <div id="notification-list"><p class="muted">Loading…</p></div>
       </section>
     </main>
@@ -325,9 +350,21 @@ export async function renderNotifications(root: HTMLElement): Promise<void> {
   const panel = root.querySelector('.panel')!;
   const listEl = panel.querySelector('#notification-list')!;
   const ageSelect = panel.querySelector<HTMLSelectElement>('#notification-age')!;
+  const scopeBtn = panel.querySelector<HTMLButtonElement>('#notification-scope-btn')!;
+  const scopeHint = panel.querySelector('#notification-scope-hint')!;
   const viewerPubkey = getActivePubkey();
 
-  async function paintItems(items: NotificationItem[]): Promise<void> {
+  function updateScopeUi(): void {
+    if (scope === 'board') {
+      scopeBtn.textContent = 'See all notifications';
+      scopeHint.textContent = 'Board only: kind 11 threads and kind 1111 replies on those threads.';
+    } else {
+      scopeBtn.textContent = 'Board notifications only';
+      scopeHint.textContent = 'All types: notes, reactions, zaps, forum comments, and more.';
+    }
+  }
+
+  async function paintBoardItems(items: BoardNotificationItem[]): Promise<void> {
     const threadIds = [...new Set(items.map((i) => i.threadId))];
     const postItems = items.filter((i) => i.kind !== 'vote');
     const postEvents = postItems.map((i) => i.event);
@@ -363,7 +400,7 @@ export async function renderNotifications(root: HTMLElement): Promise<void> {
 
     listEl.innerHTML =
       items.length === 0
-        ? '<p class="muted">Nothing in this period — replies, mentions, and votes on your posts will show up here.</p>'
+        ? `<p class="muted">${emptyMessage('board')}</p>`
         : items
             .map((item) =>
               item.kind === 'vote'
@@ -394,36 +431,91 @@ export async function renderNotifications(root: HTMLElement): Promise<void> {
     });
   }
 
+  async function paintAllItems(items: AllNotificationItem[]): Promise<void> {
+    const contentEvents = allInboxContentEvents(items);
+    const threadIds = [
+      ...new Set(items.map((i) => i.threadId).filter((id): id is string => !!id)),
+    ];
+    const pubkeys = [
+      ...new Set([
+        ...items.map((i) => i.event.pubkey),
+        ...contentEvents.map((e) => e.pubkey),
+      ]),
+    ];
+
+    const [threads, profiles, emoji] = await Promise.all([
+      nostr.fetchThreads(threadIds),
+      nostr.fetchProfiles(pubkeys),
+      buildEmojiLookup(contentEvents),
+    ]);
+    if (gen !== notificationsRenderGen) return;
+
+    const bodies = await renderPostBodies(contentEvents, emoji);
+
+    listEl.innerHTML =
+      items.length === 0
+        ? `<p class="muted">${emptyMessage('all')}</p>`
+        : items.map((item) => renderAllNotificationCard(item, profiles, bodies, threads)).join('');
+
+    bindCopyNeventButtons(panel);
+  }
+
+  async function paintItems(
+    items: BoardNotificationItem[] | AllNotificationItem[],
+    paintScope: NotificationScope,
+  ): Promise<void> {
+    if (paintScope === 'all') {
+      await paintAllItems(items as AllNotificationItem[]);
+    } else {
+      await paintBoardItems(items as BoardNotificationItem[]);
+    }
+  }
+
+  let listLoadGen = 0;
+
   async function loadList(nextAge: NotificationAge, forceRelay = false): Promise<void> {
     age = nextAge;
+    const loadGen = ++listLoadGen;
+    const fetchScope = scope;
     if (forceRelay) {
       listEl.innerHTML = '<p class="muted">Loading…</p>';
     }
 
+    const fetchOpts = { forceRelay, cacheFirst: false as boolean | undefined, scope: fetchScope };
+
     try {
       if (!forceRelay) {
-        const cached = await fetchNotifications(viewerPubkey, age, { cacheFirst: true });
-        if (gen !== notificationsRenderGen) return;
+        const cached = await fetchNotifications(viewerPubkey, age, { ...fetchOpts, cacheFirst: true });
+        if (gen !== notificationsRenderGen || loadGen !== listLoadGen) return;
         if (cached.length > 0) {
-          await paintItems(cached);
-          if (gen !== notificationsRenderGen) return;
-          void fetchNotifications(viewerPubkey, age, { cacheFirst: true }).then(async (fresh) => {
-            if (gen !== notificationsRenderGen) return;
-            await paintItems(fresh);
-          });
+          await paintItems(cached as BoardNotificationItem[] & AllNotificationItem[], fetchScope);
+          if (gen !== notificationsRenderGen || loadGen !== listLoadGen) return;
+          void fetchNotifications(viewerPubkey, age, { ...fetchOpts, cacheFirst: false }).then(
+            async (fresh) => {
+              if (gen !== notificationsRenderGen || loadGen !== listLoadGen) return;
+              await paintItems(fresh as BoardNotificationItem[] & AllNotificationItem[], fetchScope);
+            },
+          );
           return;
         }
         listEl.innerHTML = '<p class="muted">Loading…</p>';
       }
 
-      const items = await fetchNotifications(viewerPubkey, age, { forceRelay });
-      if (gen !== notificationsRenderGen) return;
-      await paintItems(items);
+      const items = await fetchNotifications(viewerPubkey, age, fetchOpts);
+      if (gen !== notificationsRenderGen || loadGen !== listLoadGen) return;
+      await paintItems(items as BoardNotificationItem[] & AllNotificationItem[], fetchScope);
     } catch (err) {
-      if (gen !== notificationsRenderGen) return;
+      if (gen !== notificationsRenderGen || loadGen !== listLoadGen) return;
       listEl.innerHTML = `<p class="error">Failed to load: ${escapeHtml(String(err))}</p>`;
     }
   }
+
+  scopeBtn.addEventListener('click', () => {
+    scope = scope === 'board' ? 'all' : 'board';
+    saveNotificationScope(scope);
+    updateScopeUi();
+    void loadList(age, true);
+  });
 
   ageSelect.addEventListener('change', () => {
     const next = ageSelect.value as NotificationAge;
@@ -432,5 +524,6 @@ export async function renderNotifications(root: HTMLElement): Promise<void> {
     void loadList(next, true);
   });
 
+  updateScopeUi();
   await loadList(age, false);
 }

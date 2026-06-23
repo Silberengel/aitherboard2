@@ -7,7 +7,7 @@ import {
 import { displayNameFromProfile } from './profiles';
 import { anonDisplayName, isAnonSessionPubkey, onIdentityChange } from './session-identity';
 import { ensureMuteList, filterMutedEvents, type MuteList } from './mute-list';
-import { boardTagVariants, eventHasBoardTag, queryCacheForFilter, queryCachedCommentsForTargets } from './filter-match';
+import { boardTagVariants, eventHasBoardTag, queryCacheForFilter, queryCachedEventsForTargets } from './filter-match';
 import { relayQueryQueue } from './relay-queue';
 import { getReadRelays } from './relays';
 import {
@@ -484,18 +484,27 @@ class NostrClient {
     return this.streamCommentsForThreads(threadIds, undefined, opts);
   }
 
-  /** Comments replying to specific post IDs (via #e tags). */
+  /** Events referencing post ids (`#e`) and/or address coordinates (`#a` / `#A`). */
   async fetchRepliesToPosts(
     postIds: string[],
-    opts?: { since?: number; forceRelay?: boolean; limit?: number; chunkSize?: number },
+    opts?: {
+      since?: number;
+      forceRelay?: boolean;
+      limit?: number;
+      chunkSize?: number;
+      kinds?: number[];
+      addressCoordinates?: string[];
+    },
   ): Promise<Event[]> {
     await eventCache.whenReady();
 
     const ids = [...new Set(postIds)];
-    if (ids.length === 0) return [];
+    const coordinates = [...new Set(opts?.addressCoordinates ?? [])];
+    if (ids.length === 0 && coordinates.length === 0) return [];
 
     const byId = new Map<string, Event>();
-    for (const event of queryCachedCommentsForTargets(ids, opts?.since)) {
+    const kinds = opts?.kinds ?? [KIND.COMMENT];
+    for (const event of queryCachedEventsForTargets(ids, kinds, opts?.since, coordinates)) {
       byId.set(event.id, event);
     }
 
@@ -503,22 +512,39 @@ class NostrClient {
     const chunkSize = opts?.chunkSize ?? COMMENT_CHUNK;
     const forceRelay = opts?.forceRelay ?? false;
 
-    for (const chunk of chunkIds(ids, chunkSize)) {
-      const filter: Filter = {
-        kinds: [KIND.COMMENT],
-        '#e': chunk,
-        limit,
-        ...(opts?.since != null ? { since: opts.since } : {}),
-      };
-      const chunkCached = queryCachedCommentsForTargets(chunk, opts?.since);
-      if (chunkCached.length > 0 && !forceRelay) {
-        for (const e of chunkCached) byId.set(e.id, e);
-        this.refreshFilterInBackground(filter);
-        continue;
+    const fetchTagBatch = async (
+      tagKey: '#e' | '#a' | '#A',
+      values: string[],
+    ): Promise<void> => {
+      for (const chunk of chunkIds(values, chunkSize)) {
+        const filter: Filter = {
+          kinds,
+          [tagKey]: chunk,
+          limit,
+          ...(opts?.since != null ? { since: opts.since } : {}),
+        };
+        const chunkCached = queryCachedEventsForTargets(
+          tagKey === '#e' ? chunk : [],
+          kinds,
+          opts?.since,
+          tagKey === '#e' ? [] : chunk,
+        );
+        if (chunkCached.length > 0 && !forceRelay) {
+          for (const e of chunkCached) byId.set(e.id, e);
+          this.refreshFilterInBackground(filter);
+          continue;
+        }
+        const batch = await this.fetchFromRelays([filter]);
+        for (const e of batch) byId.set(e.id, e);
       }
-      const batch = await this.fetchFromRelays([filter]);
-      for (const e of batch) byId.set(e.id, e);
+    };
+
+    if (ids.length > 0) await fetchTagBatch('#e', ids);
+    if (coordinates.length > 0) {
+      await fetchTagBatch('#a', coordinates);
+      await fetchTagBatch('#A', coordinates);
     }
+
     eventCache.putMany([...byId.values()]);
 
     return this.applyMuteFilter([...byId.values()]);

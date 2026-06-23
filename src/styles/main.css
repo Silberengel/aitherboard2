@@ -265,6 +265,104 @@ main {
 
 .notification-toolbar {
   margin-top: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.notification-toolbar h2 {
+  margin: 0;
+}
+
+.notification-toolbar-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+.notification-scope-hint {
+  margin: 4px 0 12px;
+  font-size: 0.9rem;
+}
+
+.notification-responding-to {
+  margin: 0 0 8px;
+  font-size: 0.88rem;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.notification-responding-to a {
+  color: #34345c;
+}
+
+.notification-responding-to a:hover {
+  color: #117743;
+}
+
+.notification-card {
+  margin-bottom: 16px;
+  padding: 10px;
+  background: #fff;
+  border: 1px solid #d9d9d9;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.notification-card-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+
+.notification-card-body {
+  margin: 0 0 8px;
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.notification-card-context {
+  margin: 0 0 6px;
+  font-size: 0.92rem;
+}
+
+.notification-field {
+  margin: 0 0 4px;
+  font-size: 0.92rem;
+}
+
+.notification-field-label {
+  font-weight: bold;
+  text-transform: capitalize;
+}
+
+.notification-json-details {
+  margin-top: 8px;
+  font-size: 0.85rem;
+}
+
+.notification-json-details summary {
+  cursor: pointer;
+  color: #34345c;
+}
+
+.notification-json {
+  margin: 8px 0 0;
+  padding: 8px;
+  background: #f6f6f6;
+  border: 1px solid #e0e0e0;
+  max-height: 280px;
+  overflow: auto;
+  font-size: 0.75rem;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 .notification-age-select,

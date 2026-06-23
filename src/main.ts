@@ -70,7 +70,6 @@ async function initSessionBackground(): Promise<void> {
   }
   await Promise.all(tasks);
   void updateSiteBannerIdentity();
-  void render();
 }
 
 async function boot(): Promise<void> {
@@ -84,7 +83,7 @@ async function boot(): Promise<void> {
   await eventCache.whenReady();
   purgeTombstonedFromCache();
   await initSession();
-  void initSessionBackground();
+  await initSessionBackground();
   await render();
 }
 

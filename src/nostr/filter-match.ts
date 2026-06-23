@@ -1,4 +1,5 @@
 import type { Event, Filter } from 'nostr-tools';
+import { addressTagValues } from './notification-target';
 import { eventCache } from '../cache/event-cache';
 import { logCacheRead, summarizeFilter } from '../log/io-log';
 import { KIND, normalizeBoardTag, tagValues } from '../types';
@@ -22,6 +23,8 @@ export function eventMatchesFilter(event: Event, filter: Filter): boolean {
   if (filter['#E']?.length && !referencesAnyTag(event, 'E', filter['#E'])) return false;
   if (filter['#p']?.length && !referencesAnyTag(event, 'p', filter['#p'])) return false;
   if (filter['#P']?.length && !referencesAnyTag(event, 'P', filter['#P'])) return false;
+  if (filter['#a']?.length && !referencesAnyTag(event, 'a', filter['#a'])) return false;
+  if (filter['#A']?.length && !referencesAnyTag(event, 'A', filter['#A'])) return false;
   if (filter['#t']?.length && !referencesAnyTag(event, 't', filter['#t'])) return false;
   return true;
 }
@@ -73,14 +76,44 @@ export function queryCachedCommentsForTargets(
   targetIds: Iterable<string>,
   since?: number,
 ): Event[] {
-  const targets = new Set(targetIds);
-  if (targets.size === 0) return [];
+  return queryCachedEventsForTargets(targetIds, [KIND.COMMENT], since);
+}
 
-  return eventCache
-    .getByKind(KIND.COMMENT)
-    .filter((e) => {
-      if (since != null && e.created_at < since) return false;
-      return commentReferencesAny(e, targets);
-    })
-    .sort((a, b) => b.created_at - a.created_at);
+export function eventReferencesTargets(
+  event: Event,
+  eventIds: Iterable<string>,
+  coordinates: Iterable<string>,
+): boolean {
+  const ids = new Set(eventIds);
+  if (commentReferencesAny(event, ids)) return true;
+  const coords = new Set(coordinates);
+  for (const coord of addressTagValues(event)) {
+    if (coords.has(coord)) return true;
+  }
+  return false;
+}
+
+/** Events in cache referencing target ids and/or `a`/`A` address coordinates. */
+export function queryCachedEventsForTargets(
+  eventIds: Iterable<string>,
+  kinds: number[],
+  since?: number,
+  coordinates: Iterable<string> = [],
+): Event[] {
+  const ids = new Set(eventIds);
+  const coords = new Set(coordinates);
+  if ((ids.size === 0 && coords.size === 0) || kinds.length === 0) return [];
+
+  const seen = new Set<string>();
+  const out: Event[] = [];
+  for (const kind of kinds) {
+    for (const event of eventCache.getByKind(kind)) {
+      if (since != null && event.created_at < since) continue;
+      if (!eventReferencesTargets(event, ids, coords)) continue;
+      if (seen.has(event.id)) continue;
+      seen.add(event.id);
+      out.push(event);
+    }
+  }
+  return out.sort((a, b) => b.created_at - a.created_at);
 }
