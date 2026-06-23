@@ -5,6 +5,7 @@ import { getCommentParentId } from '../nostr/comments';
 import { nostr } from '../nostr/client';
 import {
   fetchNotifications,
+  isBoardScopedNotification,
   loadNotificationAge,
   loadNotificationScope,
   saveNotificationAge,
@@ -12,6 +13,7 @@ import {
   type AllNotificationItem,
   type BoardNotificationItem,
   type NotificationAge,
+  type NotificationItem,
   type NotificationScope,
 } from '../nostr/notifications';
 import { queryAgeSelectHtml, QUERY_AGE_OPTIONS } from '../nostr/query-age';
@@ -36,9 +38,10 @@ import { bindMediaAttach, clearMediaAttach, isFormUploading, mediaAttachHtml } f
 import { bindMentionAutocomplete } from './mention-autocomplete';
 import { bindComposePreview, composePreviewButtonsHtml, type ComposeDraftResult } from './compose-preview';
 import { bindReplyToDelegation } from './forms';
-import { authorBadgeHtml, renderPostHeader } from './post-ui';
+import { authorBadgeHtml, postIdButton, renderPostHeader } from './post-ui';
 import {
   allInboxContentEvents,
+  notificationQuotePreview,
   renderAllNotificationCard,
   respondingToHtml,
 } from './notification-cards';
@@ -68,6 +71,7 @@ function renderVoteNotification(
         <span class="vote-indicator mono">${normalizeVoteContent(item.event.content) === '+' ? '▲' : '▼'}</span>
         ${authorBadgeHtml(profiles.get(item.event.pubkey), item.event.pubkey)}
         <span class="mono">${formatTime(item.event.created_at)}</span>
+        ${postIdButton(item.event.id)}
         ${copyNeventButtonHtml(item.event.id)}
       </div>
       <p class="notification-vote-context muted">
@@ -150,31 +154,66 @@ function replyFormHtml(): string {
   `;
 }
 
-type ReplyTarget = { id: string; pubkey: string; kind: number; label: string; threadId: string };
+type ReplyTarget = {
+  id: string;
+  pubkey: string;
+  kind: number;
+  label: string;
+  thread: { id: string; pubkey: string; kind: number };
+};
+
+function replyThreadForItem(
+  item: NotificationItem,
+  threads: Map<string, Event>,
+): { id: string; pubkey: string; kind: number } | null {
+  if (isBoardScopedNotification(item)) {
+    const thread = threads.get(item.threadId);
+    return thread ? { id: thread.id, pubkey: thread.pubkey, kind: thread.kind } : null;
+  }
+
+  if (item.threadId) {
+    const thread = threads.get(item.threadId);
+    if (thread) return { id: thread.id, pubkey: thread.pubkey, kind: thread.kind };
+  }
+
+  if (item.parentEvent) {
+    const parent = item.parentEvent;
+    return { id: parent.id, pubkey: parent.pubkey, kind: parent.kind };
+  }
+
+  const event = item.event;
+  return { id: event.id, pubkey: event.pubkey, kind: event.kind };
+}
+
+function buildReplyTargets(
+  items: NotificationItem[],
+  threads: Map<string, Event>,
+): ReplyTarget[] {
+  const out: ReplyTarget[] = [];
+  for (const item of items) {
+    const thread = replyThreadForItem(item, threads);
+    if (!thread) continue;
+    out.push({
+      id: item.event.id,
+      pubkey: item.event.pubkey,
+      kind: item.event.kind,
+      label: shortId(item.event.id),
+      thread,
+    });
+  }
+  return out;
+}
 
 function bindNotificationsReply(
   root: ParentNode,
-  items: BoardNotificationItem[],
+  items: NotificationItem[],
   threads: Map<string, Event>,
   onSuccess: () => void,
 ): void {
   const form = root.querySelector<HTMLFormElement>('#notifications-reply-form');
   if (!form) return;
 
-  const getReplyTargets = (): ReplyTarget[] => {
-    const out: ReplyTarget[] = [];
-    for (const item of items) {
-      if (item.kind === 'vote') continue;
-      out.push({
-        id: item.event.id,
-        pubkey: item.event.pubkey,
-        kind: item.event.kind,
-        label: shortId(item.event.id),
-        threadId: item.threadId,
-      });
-    }
-    return out;
-  };
+  const getReplyTargets = (): ReplyTarget[] => buildReplyTargets(items, threads);
 
   let replyTarget: ReplyTarget | null = null;
   const labelEl = form.querySelector('#notifications-reply-label')!;
@@ -224,8 +263,7 @@ function bindNotificationsReply(
       if (!content) return { ok: false, message: 'Enter a comment' };
       if (!replyTarget) return { ok: false, message: 'Select a post to reply to first' };
 
-      const thread = threads.get(replyTarget.threadId);
-      if (!thread) return { ok: false, message: 'Thread not found' };
+      const thread = replyTarget.thread;
 
       const includeClientTag =
         (form.querySelector('[name="includeClientTag"]') as HTMLInputElement)?.checked ?? false;
@@ -270,12 +308,7 @@ function bindNotificationsReply(
         return;
       }
 
-      const thread = threads.get(replyTarget.threadId);
-      if (!thread) {
-        statusEl.textContent = 'Thread not found';
-        statusEl.classList.add('error');
-        return;
-      }
+      const thread = replyTarget.thread;
 
       const includeClientTag =
         (form.querySelector('[name="includeClientTag"]') as HTMLInputElement)?.checked ?? false;
@@ -316,9 +349,23 @@ function bindNotificationsReply(
 
 let notificationsRenderGen = 0;
 
+const notificationSnapshots = new Map<string, NotificationItem[]>();
+
+function notificationSnapshotKey(
+  pubkey: string,
+  age: NotificationAge,
+  scope: NotificationScope,
+): string {
+  return `${pubkey}:${age}:${scope}`;
+}
+
+function notificationItemsMatch(a: NotificationItem[], b: NotificationItem[]): boolean {
+  return a.length === b.length && a.every((item, i) => item.id === b[i]?.id);
+}
+
 function emptyMessage(scope: NotificationScope): string {
   if (scope === 'all') {
-    return 'Nothing in this period — replies, mentions, reactions, zaps, and notes will show up here.';
+    return 'Nothing in this period — board activity plus reactions, zaps, notes, and other replies will show here.';
   }
   return 'Nothing in this period — replies, mentions, and votes on your board posts will show up here.';
 }
@@ -357,10 +404,11 @@ export async function renderNotifications(root: HTMLElement): Promise<void> {
   function updateScopeUi(): void {
     if (scope === 'board') {
       scopeBtn.textContent = 'See all notifications';
-      scopeHint.textContent = 'Board only: kind 11 threads and kind 1111 replies on those threads.';
+      scopeHint.textContent = 'Board threads and replies on your kind 11 posts.';
     } else {
-      scopeBtn.textContent = 'Board notifications only';
-      scopeHint.textContent = 'All types: notes, reactions, zaps, forum comments, and more.';
+      scopeBtn.textContent = 'Board only';
+      scopeHint.textContent =
+        'Expanded view: board notifications plus reactions, zaps, notes, and other activity.';
     }
   }
 
@@ -408,8 +456,7 @@ export async function renderNotifications(root: HTMLElement): Promise<void> {
                     item,
                     profiles,
                     threads,
-                    bodies.get(item.targetEvent!.id) ??
-                      escapeHtml(truncate(item.targetEvent!.content, 120)),
+                    notificationQuotePreview(item.targetEvent!),
                   )
                 : renderPostNotification(
                     item,
@@ -431,43 +478,95 @@ export async function renderNotifications(root: HTMLElement): Promise<void> {
     });
   }
 
-  async function paintAllItems(items: AllNotificationItem[]): Promise<void> {
-    const contentEvents = allInboxContentEvents(items);
+  async function paintExpandedItems(items: NotificationItem[]): Promise<void> {
+    const boardItems = items.filter(isBoardScopedNotification);
+    const extraItems = items.filter((item): item is AllNotificationItem => !isBoardScopedNotification(item));
+    const sorted = [...items].sort((a, b) => b.created_at - a.created_at);
+
     const threadIds = [
-      ...new Set(items.map((i) => i.threadId).filter((id): id is string => !!id)),
+      ...new Set([
+        ...boardItems.map((i) => i.threadId),
+        ...extraItems.map((i) => i.threadId).filter((id): id is string => !!id),
+      ]),
     ];
+    const postItems = boardItems.filter((i) => i.kind !== 'vote');
+    const postEvents = postItems.map((i) => i.event);
+    const targetEvents = boardItems.filter((i) => i.kind === 'vote').map((i) => i.targetEvent!);
+    const extraContentEvents = allInboxContentEvents(extraItems);
+    const contentEvents = [...postEvents, ...targetEvents, ...extraContentEvents];
+    const seenContent = new Set<string>();
+    const uniqueContentEvents = contentEvents.filter((event) => {
+      if (seenContent.has(event.id)) return false;
+      seenContent.add(event.id);
+      return true;
+    });
+    const postIds = postEvents.map((e) => e.id);
+
     const pubkeys = [
       ...new Set([
         ...items.map((i) => i.event.pubkey),
-        ...contentEvents.map((e) => e.pubkey),
+        ...uniqueContentEvents.map((e) => e.pubkey),
       ]),
     ];
 
-    const [threads, profiles, emoji] = await Promise.all([
+    const [threads, reactions, profiles, emoji] = await Promise.all([
       nostr.fetchThreads(threadIds),
+      nostr.fetchReactionsForEvents(postIds),
       nostr.fetchProfiles(pubkeys),
-      buildEmojiLookup(contentEvents),
+      buildEmojiLookup(uniqueContentEvents),
     ]);
     if (gen !== notificationsRenderGen) return;
 
-    const bodies = await renderPostBodies(contentEvents, emoji);
+    const postIdSet = new Set(postIds);
+    const reactionsByTarget = indexReactionsByTarget(reactions, postIdSet);
+    const bodies = await renderPostBodies(uniqueContentEvents, emoji);
+    const voteTargets = new Map(postEvents.map((e) => [e.id, e]));
+
+    const replyForm = panel.querySelector('#notifications-reply-form');
+    if (!replyForm) {
+      listEl.insertAdjacentHTML('beforebegin', replyFormHtml());
+    }
 
     listEl.innerHTML =
-      items.length === 0
+      sorted.length === 0
         ? `<p class="muted">${emptyMessage('all')}</p>`
-        : items.map((item) => renderAllNotificationCard(item, profiles, bodies, threads)).join('');
+        : sorted
+            .map((item) => {
+              if (isBoardScopedNotification(item)) {
+                return item.kind === 'vote'
+                  ? renderVoteNotification(
+                      item,
+                      profiles,
+                      threads,
+                      notificationQuotePreview(item.targetEvent!),
+                    )
+                  : renderPostNotification(
+                      item,
+                      profiles,
+                      bodies,
+                      reactionsByTarget,
+                      postIdSet,
+                      viewerPubkey,
+                      threads,
+                    );
+              }
+              return renderAllNotificationCard(item, profiles, bodies, threads, true);
+            })
+            .join('');
 
+    bindVoteButtons(panel, voteTargets, reactionsByTarget, postIdSet);
+    bindThreadInteractions(panel);
     bindCopyNeventButtons(panel);
+    bindNotificationsReply(panel, sorted, threads, () => {
+      void loadList(age);
+    });
   }
 
-  async function paintItems(
-    items: BoardNotificationItem[] | AllNotificationItem[],
-    paintScope: NotificationScope,
-  ): Promise<void> {
+  async function paintItems(items: NotificationItem[], paintScope: NotificationScope): Promise<void> {
     if (paintScope === 'all') {
-      await paintAllItems(items as AllNotificationItem[]);
+      await paintExpandedItems(items);
     } else {
-      await paintBoardItems(items as BoardNotificationItem[]);
+      await paintBoardItems(items.filter(isBoardScopedNotification));
     }
   }
 
@@ -477,25 +576,66 @@ export async function renderNotifications(root: HTMLElement): Promise<void> {
     age = nextAge;
     const loadGen = ++listLoadGen;
     const fetchScope = scope;
+    const snapshotKey = notificationSnapshotKey(viewerPubkey, age, fetchScope);
+    const snapshot = notificationSnapshots.get(snapshotKey);
+
+    const fetchOpts = { forceRelay, cacheFirst: false as boolean | undefined, scope: fetchScope };
+
+    const applyItems = async (items: NotificationItem[]): Promise<boolean> => {
+      const previous = notificationSnapshots.get(snapshotKey);
+      notificationSnapshots.set(snapshotKey, items);
+      if (gen !== notificationsRenderGen || loadGen !== listLoadGen) return false;
+      if (!previous || !notificationItemsMatch(previous, items)) {
+        await paintItems(items, fetchScope);
+      }
+      return true;
+    };
+
+    const refreshInBackground = (): void => {
+      void (async () => {
+        try {
+          const cached = await fetchNotifications(viewerPubkey, age, {
+            ...fetchOpts,
+            forceRelay: false,
+            cacheFirst: true,
+          });
+          if (gen !== notificationsRenderGen || loadGen !== listLoadGen) return;
+          if (cached.length > 0) {
+            await applyItems(cached);
+            if (gen !== notificationsRenderGen || loadGen !== listLoadGen) return;
+          }
+          const fresh = await fetchNotifications(viewerPubkey, age, {
+            ...fetchOpts,
+            forceRelay: false,
+            cacheFirst: false,
+          });
+          if (gen !== notificationsRenderGen || loadGen !== listLoadGen) return;
+          await applyItems(fresh);
+        } catch {
+          // keep showing snapshot on background refresh failure
+        }
+      })();
+    };
+
+    if (snapshot) {
+      await paintItems(snapshot, fetchScope);
+      if (gen !== notificationsRenderGen || loadGen !== listLoadGen) return;
+      refreshInBackground();
+      return;
+    }
+
     if (forceRelay) {
       listEl.innerHTML = '<p class="muted">Loading…</p>';
     }
-
-    const fetchOpts = { forceRelay, cacheFirst: false as boolean | undefined, scope: fetchScope };
 
     try {
       if (!forceRelay) {
         const cached = await fetchNotifications(viewerPubkey, age, { ...fetchOpts, cacheFirst: true });
         if (gen !== notificationsRenderGen || loadGen !== listLoadGen) return;
         if (cached.length > 0) {
-          await paintItems(cached as BoardNotificationItem[] & AllNotificationItem[], fetchScope);
+          await applyItems(cached);
           if (gen !== notificationsRenderGen || loadGen !== listLoadGen) return;
-          void fetchNotifications(viewerPubkey, age, { ...fetchOpts, cacheFirst: false }).then(
-            async (fresh) => {
-              if (gen !== notificationsRenderGen || loadGen !== listLoadGen) return;
-              await paintItems(fresh as BoardNotificationItem[] & AllNotificationItem[], fetchScope);
-            },
-          );
+          refreshInBackground();
           return;
         }
         listEl.innerHTML = '<p class="muted">Loading…</p>';
@@ -503,7 +643,7 @@ export async function renderNotifications(root: HTMLElement): Promise<void> {
 
       const items = await fetchNotifications(viewerPubkey, age, fetchOpts);
       if (gen !== notificationsRenderGen || loadGen !== listLoadGen) return;
-      await paintItems(items as BoardNotificationItem[] & AllNotificationItem[], fetchScope);
+      await applyItems(items);
     } catch (err) {
       if (gen !== notificationsRenderGen || loadGen !== listLoadGen) return;
       listEl.innerHTML = `<p class="error">Failed to load: ${escapeHtml(String(err))}</p>`;
@@ -514,14 +654,14 @@ export async function renderNotifications(root: HTMLElement): Promise<void> {
     scope = scope === 'board' ? 'all' : 'board';
     saveNotificationScope(scope);
     updateScopeUi();
-    void loadList(age, true);
+    void loadList(age, false);
   });
 
   ageSelect.addEventListener('change', () => {
     const next = ageSelect.value as NotificationAge;
     if (!QUERY_AGE_OPTIONS.some((o) => o.value === next)) return;
     saveNotificationAge(next);
-    void loadList(next, true);
+    void loadList(next, false);
   });
 
   updateScopeUi();

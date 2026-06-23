@@ -11,8 +11,17 @@ import type { AllNotificationItem } from '../nostr/notifications';
 import { normalizeVoteContent } from '../nostr/votes';
 import { threadUrl } from '../router';
 import { escapeHtml, formatTime, threadTitle, truncate } from '../types';
-import { authorBadgeHtml } from './post-ui';
+import { authorBadgeHtml, postIdButton } from './post-ui';
 import { copyNeventButtonHtml } from './event-copy';
+
+export const NOTIFICATION_QUOTE_MAX_CHARS = 250;
+
+/** Plain-text hint for the post being responded to (not full rendered body). */
+export function notificationQuotePreview(event: Event): string {
+  const text = event.content.trim();
+  if (text) return escapeHtml(truncate(text, NOTIFICATION_QUOTE_MAX_CHARS));
+  return '<span class="muted">(no text)</span>';
+}
 
 export function respondingToHtml(parentId: string): string {
   let nevent: string;
@@ -23,6 +32,10 @@ export function respondingToHtml(parentId: string): string {
   }
   const href = jumbleNoteUrl(nevent);
   return `<p class="notification-responding-to muted">Responding to <a href="${escapeHtml(href)}" target="_blank" rel="noopener noreferrer" class="mono">${escapeHtml(nevent)}</a></p>`;
+}
+
+function respondingToBanner(item: AllNotificationItem): string {
+  return item.parentId ? respondingToHtml(item.parentId) : '';
 }
 
 function previewFieldsHtml(event: Event, maxContent = 280): string {
@@ -54,12 +67,14 @@ function cardHeadHtml(
   item: AllNotificationItem,
   profiles: Map<string, Event>,
   extraLabel?: string,
+  showReply = false,
 ): string {
   const kindLabel = cardKindLabel(item.cardKind);
   return `<div class="notification-card-head">
     <span class="notification-kind">${escapeHtml(kindLabel)}${extraLabel ? ` · ${escapeHtml(extraLabel)}` : ''}</span>
     ${authorBadgeHtml(profiles.get(item.event.pubkey), item.event.pubkey)}
     <span class="mono">${formatTime(item.event.created_at)}</span>
+    ${showReply ? postIdButton(item.event.id) : ''}
     ${copyNeventButtonHtml(item.event.id)}
   </div>`;
 }
@@ -68,25 +83,30 @@ function renderReactionCard(
   item: AllNotificationItem,
   profiles: Map<string, Event>,
   bodyHtml?: string,
+  showReply = false,
 ): string {
   const vote = normalizeVoteContent(item.event.content);
   const indicator = vote === '+' ? '▲' : vote === '-' ? '▼' : item.event.content.trim() || '♥';
   return `<article class="notification-card notification-card-reaction" id="notification-${escapeHtml(item.id)}">
-    ${respondingToHtml(item.parentId)}
-    ${cardHeadHtml(item, profiles)}
+    ${respondingToBanner(item)}
+    ${cardHeadHtml(item, profiles, undefined, showReply)}
     <p class="notification-card-body"><span class="vote-indicator mono">${escapeHtml(indicator)}</span> reacted</p>
     ${bodyHtml ? `<blockquote class="notification-target-preview">${bodyHtml}</blockquote>` : ''}
     ${jsonAccordionHtml(item.event)}
   </article>`;
 }
 
-function renderZapCard(item: AllNotificationItem, profiles: Map<string, Event>): string {
+function renderZapCard(
+  item: AllNotificationItem,
+  profiles: Map<string, Event>,
+  showReply = false,
+): string {
   const msats = zapAmountMsats(item.event);
   const amount =
     msats != null ? `${(msats / 1000).toLocaleString(undefined, { maximumFractionDigits: 0 })} sats` : 'Zap';
   return `<article class="notification-card notification-card-zap" id="notification-${escapeHtml(item.id)}">
-    ${respondingToHtml(item.parentId)}
-    ${cardHeadHtml(item, profiles)}
+    ${respondingToBanner(item)}
+    ${cardHeadHtml(item, profiles, undefined, showReply)}
     <p class="notification-card-body">⚡ ${escapeHtml(amount)}</p>
     ${item.event.content.trim() ? `<p class="notification-field">${escapeHtml(truncate(item.event.content, 200))}</p>` : ''}
     ${jsonAccordionHtml(item.event)}
@@ -98,6 +118,7 @@ function renderForumCommentCard(
   profiles: Map<string, Event>,
   bodyHtml: string,
   threads: Map<string, Event>,
+  showReply = false,
 ): string {
   const threadLink =
     item.threadId && item.cardKind === 'forum-comment-board'
@@ -109,8 +130,8 @@ function renderForumCommentCard(
       : '';
 
   return `<article class="notification-card notification-card-comment" id="notification-${escapeHtml(item.id)}">
-    ${respondingToHtml(item.parentId)}
-    ${cardHeadHtml(item, profiles)}
+    ${respondingToBanner(item)}
+    ${cardHeadHtml(item, profiles, undefined, showReply)}
     ${threadLink}
     <div class="notification-card-body post-body">${bodyHtml}</div>
     ${jsonAccordionHtml(item.event)}
@@ -121,10 +142,11 @@ function renderNoteCard(
   item: AllNotificationItem,
   profiles: Map<string, Event>,
   bodyHtml: string,
+  showReply = false,
 ): string {
   return `<article class="notification-card notification-card-note" id="notification-${escapeHtml(item.id)}">
-    ${respondingToHtml(item.parentId)}
-    ${cardHeadHtml(item, profiles)}
+    ${respondingToBanner(item)}
+    ${cardHeadHtml(item, profiles, undefined, showReply)}
     <div class="notification-card-body post-body">${bodyHtml}</div>
     ${jsonAccordionHtml(item.event)}
   </article>`;
@@ -144,22 +166,30 @@ function repostPreviewHtml(event: Event): string {
   return `<p class="notification-field">${escapeHtml(truncate(raw, 280))}</p>`;
 }
 
-function renderRepostCard(item: AllNotificationItem, profiles: Map<string, Event>): string {
+function renderRepostCard(
+  item: AllNotificationItem,
+  profiles: Map<string, Event>,
+  showReply = false,
+): string {
   const repostedKind = repostedKindTag(item.event);
   const extra =
     item.cardKind === 'generic-repost' && repostedKind ? `reposted kind ${repostedKind}` : undefined;
   return `<article class="notification-card notification-card-repost" id="notification-${escapeHtml(item.id)}">
-    ${respondingToHtml(item.parentId)}
-    ${cardHeadHtml(item, profiles, extra)}
+    ${respondingToBanner(item)}
+    ${cardHeadHtml(item, profiles, extra, showReply)}
     <div class="notification-card-body">${repostPreviewHtml(item.event)}</div>
     ${jsonAccordionHtml(item.event)}
   </article>`;
 }
 
-function renderGenericCard(item: AllNotificationItem, profiles: Map<string, Event>): string {
+function renderGenericCard(
+  item: AllNotificationItem,
+  profiles: Map<string, Event>,
+  showReply = false,
+): string {
   return `<article class="notification-card notification-card-generic" id="notification-${escapeHtml(item.id)}">
-    ${respondingToHtml(item.parentId)}
-    ${cardHeadHtml(item, profiles, `kind ${item.event.kind}`)}
+    ${respondingToBanner(item)}
+    ${cardHeadHtml(item, profiles, `kind ${item.event.kind}`, showReply)}
     <div class="notification-card-body">${previewFieldsHtml(item.event)}</div>
     ${jsonAccordionHtml(item.event)}
   </article>`;
@@ -170,29 +200,28 @@ export function renderAllNotificationCard(
   profiles: Map<string, Event>,
   bodies: Map<string, string>,
   threads: Map<string, Event>,
+  showReply = false,
 ): string {
   const bodyHtml = bodies.get(item.event.id) ?? previewFieldsHtml(item.event);
-  const parentPreview = item.parentEvent
-    ? bodies.get(item.parentEvent.id) ?? escapeHtml(truncate(item.parentEvent.content, 120))
-    : undefined;
+  const parentPreview = item.parentEvent ? notificationQuotePreview(item.parentEvent) : undefined;
 
   switch (item.cardKind) {
     case 'reaction':
-      return renderReactionCard(item, profiles, parentPreview);
+      return renderReactionCard(item, profiles, parentPreview, showReply);
     case 'zap':
-      return renderZapCard(item, profiles);
+      return renderZapCard(item, profiles, showReply);
     case 'repost':
     case 'generic-repost':
-      return renderRepostCard(item, profiles);
+      return renderRepostCard(item, profiles, showReply);
     case 'forum-comment':
     case 'forum-comment-board':
-      return renderForumCommentCard(item, profiles, bodyHtml, threads);
+      return renderForumCommentCard(item, profiles, bodyHtml, threads, showReply);
     case 'note-reply':
     case 'quote':
     case 'note':
-      return renderNoteCard(item, profiles, bodyHtml);
+      return renderNoteCard(item, profiles, bodyHtml, showReply);
     default:
-      return renderGenericCard(item, profiles);
+      return renderGenericCard(item, profiles, showReply);
   }
 }
 

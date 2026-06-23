@@ -1117,6 +1117,63 @@ article.post.is-unread {
   margin-top: 0;
 }
 
+.notification-target-preview img,
+.notification-target-preview video,
+.notification-target-preview img.media-inline,
+.notification-target-preview video.media-inline {
+  max-width: 200px;
+  max-height: 200px;
+  width: auto;
+  height: auto;
+  object-fit: contain;
+}
+
+.notification-target-preview .media-thumb {
+  max-width: 200px;
+}
+
+.notification-target-preview img.custom-emoji {
+  height: 1.25em;
+  max-width: 200px;
+  width: auto;
+  vertical-align: -0.2em;
+  display: inline;
+  margin: 0 1px;
+}
+
+#notification-list img,
+#notification-list video,
+#notification-list img.media-inline,
+#notification-list video.media-inline {
+  max-width: 200px;
+  max-height: 200px;
+  width: auto;
+  height: auto;
+  object-fit: contain;
+}
+
+#notification-list .media-thumb {
+  max-width: 200px;
+}
+
+#notification-list img.custom-emoji {
+  height: 1.25em;
+  max-width: 200px;
+  width: auto;
+  vertical-align: -0.2em;
+  display: inline;
+  margin: 0 1px;
+}
+
+.notification-card-reaction .vote-indicator img,
+.notification-vote-head .vote-indicator img {
+  max-width: 200px;
+  max-height: 200px;
+  width: auto;
+  height: auto;
+  vertical-align: middle;
+}
+
 .notification-actions {
   margin: 0;
   font-size: 0.92rem;

@@ -43,7 +43,8 @@ export interface AllNotificationItem {
   cardKind: AllNotificationCardKind;
   created_at: number;
   event: Event;
-  parentId: string;
+  /** Resolved reply target; omitted for standalone #p mentions with no reply tags. */
+  parentId?: string;
   parentEvent?: Event;
   threadId?: string;
 }
@@ -285,7 +286,6 @@ function buildAllNotificationItems(
     if (event.created_at < since) continue;
 
     const parentId = getNotificationParentId(event, coordToId);
-    if (!parentId) continue;
     if (!shouldIncludeAllInbox(event, viewerPubkey, userPostIds, parentId)) continue;
 
     const threadId = getRootThreadId(event) ?? undefined;
@@ -298,8 +298,7 @@ function buildAllNotificationItems(
       cardKind: classifyAllCardKind(event, threadIsKind11),
       created_at: event.created_at,
       event,
-      parentId,
-      parentEvent: parentEvents.get(parentId),
+      ...(parentId ? { parentId, parentEvent: parentEvents.get(parentId) } : {}),
       threadId: threadIsKind11 ? threadId : undefined,
     });
   }
@@ -508,10 +507,17 @@ export async function fetchNotifications(
   opts?: { forceRelay?: boolean; cacheFirst?: boolean; scope?: NotificationScope },
 ): Promise<NotificationItem[]> {
   const scope = opts?.scope ?? 'board';
-  if (scope === 'all') {
-    return fetchAllNotifications(viewerPubkey, age, opts);
+  if (scope === 'board') {
+    return fetchBoardNotifications(viewerPubkey, age, opts);
   }
-  return fetchBoardNotifications(viewerPubkey, age, opts);
+
+  const [board, all] = await Promise.all([
+    fetchBoardNotifications(viewerPubkey, age, opts),
+    fetchAllNotifications(viewerPubkey, age, opts),
+  ]);
+  const boardEventIds = new Set(board.map((item) => item.event.id));
+  const extra = all.filter((item) => !boardEventIds.has(item.event.id));
+  return [...board, ...extra].sort((a, b) => b.created_at - a.created_at);
 }
 
 /** Board-only: kind 11 threads and kind 1111 comments whose root is kind 11. */
