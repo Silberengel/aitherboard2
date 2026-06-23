@@ -18,7 +18,12 @@ import {
   type NotificationScope,
 } from '../nostr/notifications';
 import { queryAgeSelectHtml, QUERY_AGE_OPTIONS } from '../nostr/query-age';
-import { publishComment, buildCommentDraft, publishNote, buildNoteDraft } from '../nostr/publish';
+import {
+  publishReply,
+  buildReplyDraft,
+  publishNote,
+  buildNoteDraft,
+} from '../nostr/publish';
 import { getActivePubkey, resolveSigningIdentity } from '../nostr/session-identity';
 import { indexReactionsByTarget, normalizeVoteContent } from '../nostr/votes';
 import { threadUrl } from '../router';
@@ -192,6 +197,50 @@ type ReplyTarget = {
   thread: { id: string; pubkey: string; kind: number };
 };
 
+function readStoredReplyTarget(form: HTMLFormElement): ReplyTarget | null {
+  const raw = form.dataset.replyTarget;
+  if (!raw) return null;
+  try {
+    return JSON.parse(raw) as ReplyTarget;
+  } catch {
+    return null;
+  }
+}
+
+function storeReplyTarget(form: HTMLFormElement, target: ReplyTarget | null): void {
+  if (target) {
+    form.dataset.replyTarget = JSON.stringify(target);
+    form.dataset.replyTo = target.id;
+  } else {
+    delete form.dataset.replyTarget;
+    delete form.dataset.replyTo;
+  }
+}
+
+function syncReplyTargetUi(
+  form: HTMLFormElement,
+  target: ReplyTarget | null,
+  labelEl: HTMLElement,
+  submitBtn: HTMLButtonElement,
+): void {
+  storeReplyTarget(form, target);
+  form.hidden = !target;
+  labelEl.textContent = target?.label ?? '';
+  submitBtn.disabled = !target;
+}
+
+function notificationReplyContext(replyTarget: ReplyTarget): {
+  thread: { id: string; pubkey: string; kind: number };
+  parent?: { id: string; pubkey: string; kind: number };
+} {
+  const thread = replyTarget.thread;
+  const parent =
+    replyTarget.id !== thread.id
+      ? { id: replyTarget.id, pubkey: replyTarget.pubkey, kind: replyTarget.kind }
+      : undefined;
+  return { thread, parent };
+}
+
 function replyThreadForItem(
   item: NotificationItem,
   threads: Map<string, Event>,
@@ -245,16 +294,12 @@ function bindNotificationsReply(
 
   const getReplyTargets = (): ReplyTarget[] => buildReplyTargets(items, threads);
 
-  let replyTarget: ReplyTarget | null = null;
-  const labelEl = form.querySelector('#notifications-reply-label')!;
+  const labelEl = form.querySelector('#notifications-reply-label') as HTMLElement;
   const statusEl = form.querySelector('.form-status')!;
   const submitBtn = form.querySelector<HTMLButtonElement>('.btn-primary')!;
 
   const setReplyTarget = (target: ReplyTarget | null): void => {
-    replyTarget = target;
-    form.hidden = !target;
-    labelEl.textContent = target?.label ?? '';
-    submitBtn.disabled = !target;
+    syncReplyTargetUi(form, target, labelEl, submitBtn);
   };
 
   bindReplyToDelegation(
@@ -268,7 +313,11 @@ function bindNotificationsReply(
     },
   );
 
-  if (form.dataset.notificationsReplyBound === '1') return;
+  if (form.dataset.notificationsReplyBound === '1') {
+    const stored = readStoredReplyTarget(form);
+    if (stored) syncReplyTargetUi(form, stored, labelEl, submitBtn);
+    return;
+  }
   form.dataset.notificationsReplyBound = '1';
 
   bindMediaAttach(form, '[name="content"]', (msg, isError) => {
@@ -291,20 +340,18 @@ function bindNotificationsReply(
 
       const content = (form.querySelector('[name="content"]') as HTMLTextAreaElement).value.trim();
       if (!content) return { ok: false, message: 'Enter a comment' };
+      const replyTarget = readStoredReplyTarget(form);
       if (!replyTarget) return { ok: false, message: 'Select a post to reply to first' };
-
-      const thread = replyTarget.thread;
 
       const includeClientTag =
         (form.querySelector('[name="includeClientTag"]') as HTMLInputElement)?.checked ?? false;
       saveClientTagPreference(includeClientTag);
 
-      const parent =
-        replyTarget.id !== thread.id
-          ? { id: replyTarget.id, pubkey: replyTarget.pubkey, kind: replyTarget.kind }
-          : undefined;
-
-      const template = await buildCommentDraft({ thread, parent, content, includeClientTag });
+      const template = await buildReplyDraft({
+        ...notificationReplyContext(replyTarget),
+        content,
+        includeClientTag,
+      });
       return { ok: true, template };
     },
     setStatus,
@@ -334,22 +381,16 @@ function bindNotificationsReply(
 
       const content = (form.querySelector('[name="content"]') as HTMLTextAreaElement).value.trim();
       if (!content) return;
+      const replyTarget = readStoredReplyTarget(form);
       if (!replyTarget) {
         statusEl.textContent = 'Select a post to reply to first';
         statusEl.classList.add('error');
         return;
       }
 
-      const thread = replyTarget.thread;
-
       const includeClientTag =
         (form.querySelector('[name="includeClientTag"]') as HTMLInputElement)?.checked ?? false;
       saveClientTagPreference(includeClientTag);
-
-      const parent =
-        replyTarget.id !== thread.id
-          ? { id: replyTarget.id, pubkey: replyTarget.pubkey, kind: replyTarget.kind }
-          : undefined;
 
       form.querySelectorAll('button, textarea').forEach((el) => {
         (el as HTMLButtonElement).disabled = true;
@@ -359,7 +400,7 @@ function bindNotificationsReply(
 
       try {
         await resolveSigningIdentity(true);
-        await publishComment({ thread, parent, content, includeClientTag });
+        await publishReply({ ...notificationReplyContext(replyTarget), content, includeClientTag });
         (form.querySelector('textarea') as HTMLTextAreaElement).value = '';
         clearMediaAttach(form);
         setReplyTarget(null);

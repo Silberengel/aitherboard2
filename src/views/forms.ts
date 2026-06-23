@@ -1,4 +1,4 @@
-import { publishComment, publishThread, buildThreadDraft, buildCommentDraft } from '../nostr/publish';
+import { publishReply, publishThread, buildThreadDraft, buildReplyDraft } from '../nostr/publish';
 import { ensureMuteList } from '../nostr/mute-list';
 import { syncBoardDeletionsOnLogin } from '../nostr/deletions';
 import {
@@ -323,7 +323,7 @@ async function replyDraftFromForm(
       ? { id: replyTarget.id, pubkey: replyTarget.pubkey, kind: replyTarget.kind }
       : undefined;
 
-  const template = await buildCommentDraft({ thread, parent, content, includeClientTag });
+  const template = await buildReplyDraft({ thread, parent, content, includeClientTag });
   return { ok: true, template };
 }
 
@@ -448,7 +448,7 @@ export function bindReplyForm(
       setFormStatus(form, 'Signing & publishing…');
 
       try {
-        await publishComment({ thread, parent, content, includeClientTag });
+        await publishReply({ thread, parent, content, includeClientTag });
         clearComposeForm(form, { clearTitle: false });
         setReplyTarget(null);
         setFormStatus(form, 'Posted!');

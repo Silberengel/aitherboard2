@@ -106,6 +106,43 @@ export async function buildCommentDraft(opts: {
   return buildCommentTemplate(opts);
 }
 
+export type ReplyContext = {
+  thread: { id: string; pubkey: string; kind: number };
+  parent?: { id: string; pubkey: string; kind: number };
+  content: string;
+  includeClientTag?: boolean;
+};
+
+function directReplyTarget(ctx: ReplyContext): { id: string; pubkey: string; kind: number } {
+  return ctx.parent ?? ctx.thread;
+}
+
+/** Kind 1 replies for kind-1 targets; kind 1111 comments for everything else. */
+export async function buildReplyDraft(opts: ReplyContext): Promise<EventTemplate> {
+  const target = directReplyTarget(opts);
+  if (target.kind === KIND.NOTE) {
+    return buildNoteReplyTemplate({
+      parent: { id: target.id, pubkey: target.pubkey },
+      content: opts.content,
+      includeClientTag: opts.includeClientTag,
+    });
+  }
+  return buildCommentTemplate(opts);
+}
+
+/** Kind 1 replies for kind-1 targets; kind 1111 comments for everything else. */
+export async function publishReply(opts: ReplyContext): Promise<Event> {
+  const target = directReplyTarget(opts);
+  if (target.kind === KIND.NOTE) {
+    return publishNoteReply({
+      parent: { id: target.id, pubkey: target.pubkey },
+      content: opts.content,
+      includeClientTag: opts.includeClientTag,
+    });
+  }
+  return publishComment(opts);
+}
+
 async function buildNoteTemplate(opts: {
   content: string;
   includeClientTag?: boolean;
@@ -126,6 +163,35 @@ export async function buildNoteDraft(opts: {
   includeClientTag?: boolean;
 }): Promise<EventTemplate> {
   return buildNoteTemplate(opts);
+}
+
+async function buildNoteReplyTemplate(opts: {
+  parent: { id: string; pubkey: string };
+  content: string;
+  includeClientTag?: boolean;
+}): Promise<EventTemplate> {
+  const relays = await getWriteRelays();
+  const relayHint = relays[0] ?? '';
+
+  return {
+    kind: KIND.NOTE,
+    created_at: Math.floor(Date.now() / 1000),
+    tags: [
+      ['e', opts.parent.id, relayHint, opts.parent.pubkey],
+      ['p', opts.parent.pubkey, relayHint],
+      ...(await contentMentionTags(opts.content)),
+      ...clientTags(opts.includeClientTag ?? false),
+    ],
+    content: opts.content,
+  };
+}
+
+export async function buildNoteReplyDraft(opts: {
+  parent: { id: string; pubkey: string };
+  content: string;
+  includeClientTag?: boolean;
+}): Promise<EventTemplate> {
+  return buildNoteReplyTemplate(opts);
 }
 
 export async function publishThread(opts: {
@@ -167,6 +233,19 @@ export async function publishNote(opts: {
   const template = await buildNoteTemplate(opts);
   const signed = await signEvent(template);
   await publishEvent(signed);
+  eventCache.put(signed);
+  return signed;
+}
+
+export async function publishNoteReply(opts: {
+  parent: { id: string; pubkey: string };
+  content: string;
+  includeClientTag?: boolean;
+}): Promise<Event> {
+  const extraInboxes = await fetchRecipientInbox(opts.parent.pubkey);
+  const template = await buildNoteReplyTemplate(opts);
+  const signed = await signEvent(template);
+  await publishEvent(signed, extraInboxes);
   eventCache.put(signed);
   return signed;
 }
