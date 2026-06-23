@@ -1,6 +1,6 @@
 import type { Event } from 'nostr-tools';
 import { renderPostBodies } from '../content/render';
-import { getEmojiResolver } from '../nostr/emoji';
+import { buildEmojiLookup } from '../nostr/emoji';
 import { getCommentParentId } from '../nostr/comments';
 import { nostr } from '../nostr/client';
 import {
@@ -605,7 +605,7 @@ export async function renderNotifications(root: HTMLElement): Promise<void> {
       nostr.fetchThreads(threadIds),
       nostr.fetchReactionsForEvents(postIds),
       nostr.fetchProfiles(pubkeys),
-      Promise.resolve(getEmojiResolver(allContentEvents)),
+      buildEmojiLookup(allContentEvents),
     ]);
     if (gen !== notificationsRenderGen) return;
 
@@ -686,7 +686,7 @@ export async function renderNotifications(root: HTMLElement): Promise<void> {
       nostr.fetchThreads(threadIds),
       nostr.fetchReactionsForEvents(postIds),
       nostr.fetchProfiles(pubkeys),
-      Promise.resolve(getEmojiResolver(uniqueContentEvents)),
+      buildEmojiLookup(uniqueContentEvents),
     ]);
     if (gen !== notificationsRenderGen) return;
 

@@ -356,7 +356,14 @@ async function fetchExpandedNotificationData(
   const addressCoordinates = addressCoordinatesForPosts(userPosts.values());
 
   const [pInbox, zaps, eReplies, reactions] = await Promise.all([
-    nostr.fetchEvents([{ '#p': [viewerPubkey], limit: INBOX_LIMIT, since }] as Filter[], true, fetchOpts),
+    nostr.fetchEvents(
+      [
+        { '#p': [viewerPubkey], limit: INBOX_LIMIT, since },
+        { '#P': [viewerPubkey], limit: INBOX_LIMIT, since },
+      ] as Filter[],
+      true,
+      fetchOpts,
+    ),
     nostr.fetchEvents(
       [{ kinds: [KIND.ZAP_RECEIPT], '#p': [viewerPubkey], limit: INBOX_LIMIT, since }],
       true,
