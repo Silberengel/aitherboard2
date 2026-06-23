@@ -15,7 +15,7 @@ import { initMediaPlayer } from './views/media-player';
 import { renderBoard, renderHome, renderThread } from './views/render';
 import { renderNotifications } from './views/notifications';
 import { initSiteBannerIdentity, updateSiteBannerIdentity } from './views/site-banner-identity';
-import { updateSiteFooter } from './views/site-footer';
+import { setSiteFooterStatus, updateSiteFooter } from './views/site-footer';
 
 const app = document.getElementById('app')!;
 
@@ -61,15 +61,20 @@ async function initSession(): Promise<void> {
 }
 
 async function initSessionBackground(): Promise<void> {
-  await ensureUserRelayPrefs();
-  void getReadRelays();
+  setSiteFooterStatus('Loading relay preferences and mute list…');
+  try {
+    await ensureUserRelayPrefs();
+    void getReadRelays();
 
-  const tasks: Promise<unknown>[] = [ensureMuteList()];
-  if (usesExtensionIdentity()) {
-    tasks.push(syncBoardDeletionsOnLogin());
+    const tasks: Promise<unknown>[] = [ensureMuteList()];
+    if (usesExtensionIdentity()) {
+      tasks.push(syncBoardDeletionsOnLogin());
+    }
+    await Promise.all(tasks);
+    void updateSiteBannerIdentity();
+  } finally {
+    setSiteFooterStatus(null);
   }
-  await Promise.all(tasks);
-  void updateSiteBannerIdentity();
 }
 
 async function boot(): Promise<void> {
@@ -83,8 +88,10 @@ async function boot(): Promise<void> {
   await eventCache.whenReady();
   purgeTombstonedFromCache();
   await initSession();
-  await initSessionBackground();
   await render();
+  void initSessionBackground().then(() => {
+    void render();
+  });
 }
 
 void boot();

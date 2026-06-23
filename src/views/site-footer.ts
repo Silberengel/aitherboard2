@@ -13,3 +13,15 @@ export function updateSiteFooter(): void {
   if (versionEl) versionEl.textContent = APP_VERSION_LABEL;
   if (cacheEl) cacheEl.textContent = cacheStatusText();
 }
+
+export function setSiteFooterStatus(message: string | null): void {
+  const el = document.querySelector<HTMLElement>('#site-status');
+  if (!el) return;
+  if (message) {
+    el.textContent = message;
+    el.hidden = false;
+  } else {
+    el.textContent = '';
+    el.hidden = true;
+  }
+}

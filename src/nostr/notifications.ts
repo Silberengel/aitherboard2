@@ -453,6 +453,7 @@ export async function fetchAllNotifications(
 
   const userPosts = loadAllCachedUserPosts(viewerPubkey);
   const userPostIds = new Set(userPosts.keys());
+  const initialPostIds = new Set(userPostIds);
   let coordToId = buildCoordinateToEventId(userPosts.values());
   const addressCoordinates = addressCoordinatesForPosts(userPosts.values());
 
@@ -502,6 +503,49 @@ export async function fetchAllNotifications(
   userPostIds.clear();
   for (const id of userPosts.keys()) userPostIds.add(id);
   coordToId = buildCoordinateToEventId(userPosts.values());
+
+  const discoveredPostIds = [...userPosts.keys()].filter((id) => !initialPostIds.has(id));
+  if (discoveredPostIds.length > 0) {
+    const discoveredCoords = addressCoordinatesForPosts(
+      discoveredPostIds.map((id) => userPosts.get(id)!),
+    );
+    const [moreReplies, moreReactions] = await Promise.all([
+      nostr.fetchRepliesToPosts(discoveredPostIds, {
+        since,
+        forceRelay: fetchOpts.forceRelay,
+        limit: INBOX_LIMIT,
+        chunkSize: REPLY_CHUNK_SIZE,
+        kinds: ALL_REPLY_KINDS,
+        addressCoordinates: discoveredCoords,
+      }),
+      nostr.fetchReactionsForEvents(discoveredPostIds, {
+        since,
+        forceRelay: fetchOpts.forceRelay,
+        maxTargets: VOTE_TARGET_LIMIT,
+      }),
+    ]);
+    for (const event of [...moreReplies, ...moreReactions]) {
+      if (event.pubkey === viewerPubkey) continue;
+      if (event.created_at < since) continue;
+      candidatesById.set(event.id, event);
+    }
+
+    const extraParentIds = new Set<string>();
+    for (const event of candidatesById.values()) {
+      const parentId = getNotificationParentId(event, coordToId);
+      if (parentId && !parentEvents.has(parentId)) extraParentIds.add(parentId);
+    }
+    if (extraParentIds.size > 0) {
+      const moreParents = await fetchEventsByIds(extraParentIds, fetchOpts);
+      for (const [id, event] of moreParents) {
+        parentEvents.set(id, event);
+        if (event.pubkey === viewerPubkey) userPosts.set(id, event);
+      }
+      userPostIds.clear();
+      for (const id of userPosts.keys()) userPostIds.add(id);
+      coordToId = buildCoordinateToEventId(userPosts.values());
+    }
+  }
 
   const threadKindCache = new Map<string, number>();
   const threadIds = new Set<string>();

@@ -289,7 +289,9 @@ function bindNotificationsReply(
     if (isFormUploading(form)) return;
     (form.querySelector('textarea') as HTMLTextAreaElement).value = '';
     clearMediaAttach(form);
+    setReplyTarget(null);
     statusEl.textContent = '';
+    statusEl.classList.remove('error');
   });
 
   form.addEventListener('submit', (e) => {
@@ -390,7 +392,8 @@ export async function renderNotifications(root: HTMLElement): Promise<void> {
           </div>
         </div>
         <p class="notification-scope-hint muted" id="notification-scope-hint"></p>
-        <div id="notification-list"><p class="muted">Loading…</p></div>
+        <p class="notification-load-status muted" id="notification-load-status" hidden></p>
+        <div id="notification-list"><p class="muted">Preparing notifications…</p></div>
       </section>
     </main>
   `;
@@ -400,7 +403,22 @@ export async function renderNotifications(root: HTMLElement): Promise<void> {
   const ageSelect = panel.querySelector<HTMLSelectElement>('#notification-age')!;
   const scopeBtn = panel.querySelector<HTMLButtonElement>('#notification-scope-btn')!;
   const scopeHint = panel.querySelector('#notification-scope-hint')!;
+  const loadStatusEl = panel.querySelector<HTMLElement>('#notification-load-status')!;
   const viewerPubkey = getActivePubkey();
+
+  function setLoadStatus(message: string | null): void {
+    if (!message) {
+      loadStatusEl.hidden = true;
+      loadStatusEl.textContent = '';
+      return;
+    }
+    loadStatusEl.textContent = message;
+    loadStatusEl.hidden = false;
+  }
+
+  function isStale(loadGen: number): boolean {
+    return gen !== notificationsRenderGen || loadGen !== listLoadGen;
+  }
 
   function updateScopeUi(): void {
     if (scope === 'board') {
@@ -574,6 +592,11 @@ export async function renderNotifications(root: HTMLElement): Promise<void> {
   }
 
   async function paintItems(items: NotificationItem[], paintScope: NotificationScope): Promise<void> {
+    if (items.length > 0) {
+      setLoadStatus(
+        `Loading profiles and formatting ${items.length} cached notification${items.length === 1 ? '' : 's'}…`,
+      );
+    }
     if (paintScope === 'all') {
       await paintExpandedItems(items);
     } else {
@@ -602,7 +625,8 @@ export async function renderNotifications(root: HTMLElement): Promise<void> {
       return true;
     };
 
-    const refreshInBackground = (): void => {
+    const refreshInBackground = (onDone?: () => void): void => {
+      setLoadStatus('Checking relays for new notifications…');
       void (async () => {
         try {
           const cached = await fetchNotifications(viewerPubkey, age, {
@@ -610,53 +634,60 @@ export async function renderNotifications(root: HTMLElement): Promise<void> {
             forceRelay: false,
             cacheFirst: true,
           });
-          if (gen !== notificationsRenderGen || loadGen !== listLoadGen) return;
+          if (isStale(loadGen)) return;
           if (cached.length > 0) {
             await applyItems(cached);
-            if (gen !== notificationsRenderGen || loadGen !== listLoadGen) return;
+            if (isStale(loadGen)) return;
           }
           const fresh = await fetchNotifications(viewerPubkey, age, {
             ...fetchOpts,
             forceRelay: false,
             cacheFirst: false,
           });
-          if (gen !== notificationsRenderGen || loadGen !== listLoadGen) return;
+          if (isStale(loadGen)) return;
           await applyItems(fresh);
         } catch {
-          // keep showing snapshot on background refresh failure
+          // keep showing cached list on background refresh failure
+        } finally {
+          if (!isStale(loadGen)) onDone?.();
         }
       })();
     };
 
     if (snapshot) {
       await paintItems(snapshot, fetchScope);
-      if (gen !== notificationsRenderGen || loadGen !== listLoadGen) return;
-      refreshInBackground();
+      if (isStale(loadGen)) return;
+      refreshInBackground(() => setLoadStatus(null));
       return;
     }
 
-    if (forceRelay) {
-      listEl.innerHTML = '<p class="muted">Loading…</p>';
-    }
+    setLoadStatus('Reading notifications from local cache…');
 
     try {
       if (!forceRelay) {
         const cached = await fetchNotifications(viewerPubkey, age, { ...fetchOpts, cacheFirst: true });
-        if (gen !== notificationsRenderGen || loadGen !== listLoadGen) return;
+        if (isStale(loadGen)) return;
         if (cached.length > 0) {
           await applyItems(cached);
-          if (gen !== notificationsRenderGen || loadGen !== listLoadGen) return;
-          refreshInBackground();
+          if (isStale(loadGen)) return;
+          refreshInBackground(() => setLoadStatus(null));
           return;
         }
-        listEl.innerHTML = '<p class="muted">Loading…</p>';
+        listEl.innerHTML =
+          '<p class="muted">Nothing in cache for this period yet. Asking relays…</p>';
+        setLoadStatus('No cached notifications in this period — asking relays…');
+      } else {
+        listEl.innerHTML = '<p class="muted">Asking relays…</p>';
+        setLoadStatus('Asking relays for notifications…');
       }
 
       const items = await fetchNotifications(viewerPubkey, age, fetchOpts);
-      if (gen !== notificationsRenderGen || loadGen !== listLoadGen) return;
+      if (isStale(loadGen)) return;
       await applyItems(items);
+      setLoadStatus(null);
     } catch (err) {
-      if (gen !== notificationsRenderGen || loadGen !== listLoadGen) return;
+      if (isStale(loadGen)) return;
+      setLoadStatus(null);
       listEl.innerHTML = `<p class="error">Failed to load: ${escapeHtml(String(err))}</p>`;
     }
   }

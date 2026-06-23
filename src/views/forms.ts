@@ -250,7 +250,10 @@ function bindClientTagToggle(form: HTMLFormElement): void {
   });
 }
 
-function clearComposeForm(form: HTMLFormElement, opts?: { clearTitle?: boolean }): void {
+function clearComposeForm(
+  form: HTMLFormElement,
+  opts?: { clearTitle?: boolean; onClear?: () => void },
+): void {
   if (isFormUploading(form)) {
     setFormStatus(form, 'Wait for uploads to finish', true);
     return;
@@ -266,10 +269,14 @@ function clearComposeForm(form: HTMLFormElement, opts?: { clearTitle?: boolean }
 
   clearMediaAttach(form);
   setFormStatus(form, '');
+  opts?.onClear?.();
   content?.focus();
 }
 
-function bindClearButton(form: HTMLFormElement, opts?: { clearTitle?: boolean }): void {
+function bindClearButton(
+  form: HTMLFormElement,
+  opts?: { clearTitle?: boolean; onClear?: () => void },
+): void {
   form.querySelector('[data-action="clear"]')?.addEventListener('click', () => {
     clearComposeForm(form, opts);
   });
@@ -407,7 +414,7 @@ export function bindReplyForm(
 
   bindClientTagToggle(form);
   bindMediaAttach(form, '[name="content"]', (msg, isError) => setFormStatus(form, msg, isError));
-  bindClearButton(form, { clearTitle: false });
+  bindClearButton(form, { clearTitle: false, onClear: () => setReplyTarget(null) });
   bindComposeTextarea(form);
   bindExtensionIdentityRefresh(form);
   bindComposePreview(
