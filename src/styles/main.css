@@ -272,8 +272,41 @@ main {
   gap: 12px;
 }
 
+.notification-toolbar-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
 .notification-toolbar h2 {
   margin: 0;
+}
+
+.btn-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  color: #34345c;
+  background: rgba(214, 218, 240, 0.92);
+  border: 1px solid #b7c5d9;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.btn-icon:hover {
+  background: #c8cde8;
+  color: #117743;
+}
+
+.btn-icon.active {
+  background: #b7c5d9;
+}
+
+.btn-icon .icon-edit {
+  display: block;
 }
 
 .notification-toolbar-actions {

@@ -106,6 +106,28 @@ export async function buildCommentDraft(opts: {
   return buildCommentTemplate(opts);
 }
 
+async function buildNoteTemplate(opts: {
+  content: string;
+  includeClientTag?: boolean;
+}): Promise<EventTemplate> {
+  return {
+    kind: KIND.NOTE,
+    created_at: Math.floor(Date.now() / 1000),
+    tags: [
+      ...(await contentMentionTags(opts.content)),
+      ...clientTags(opts.includeClientTag ?? false),
+    ],
+    content: opts.content,
+  };
+}
+
+export async function buildNoteDraft(opts: {
+  content: string;
+  includeClientTag?: boolean;
+}): Promise<EventTemplate> {
+  return buildNoteTemplate(opts);
+}
+
 export async function publishThread(opts: {
   board: string;
   title: string;
@@ -135,6 +157,17 @@ export async function publishComment(opts: {
   const template = await buildCommentTemplate(opts);
   const signed = await signEvent(template);
   await publishEvent(signed, extraInboxes);
+  return signed;
+}
+
+export async function publishNote(opts: {
+  content: string;
+  includeClientTag?: boolean;
+}): Promise<Event> {
+  const template = await buildNoteTemplate(opts);
+  const signed = await signEvent(template);
+  await publishEvent(signed);
+  eventCache.put(signed);
   return signed;
 }
 

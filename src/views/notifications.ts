@@ -18,7 +18,7 @@ import {
   type NotificationScope,
 } from '../nostr/notifications';
 import { queryAgeSelectHtml, QUERY_AGE_OPTIONS } from '../nostr/query-age';
-import { publishComment, buildCommentDraft } from '../nostr/publish';
+import { publishComment, buildCommentDraft, publishNote, buildNoteDraft } from '../nostr/publish';
 import { getActivePubkey, resolveSigningIdentity } from '../nostr/session-identity';
 import { indexReactionsByTarget, normalizeVoteContent } from '../nostr/votes';
 import { threadUrl } from '../router';
@@ -46,6 +46,8 @@ import {
   renderAllNotificationCard,
   respondingToHtml,
 } from './notification-cards';
+
+const NOTE_COMPOSE_ICON = `<svg class="icon-edit" width="16" height="16" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path fill="currentColor" d="M3 17.25V21h3.75L17.81 9.94l-3.75-3.75L3 17.25ZM20.71 7.04a1.003 1.003 0 0 0 0-1.42l-2.34-2.34a1.003 1.003 0 0 0-1.42 0l-1.83 1.83 3.75 3.75 1.84-1.82Z"/></svg>`;
 
 function voteLabel(vote: Event): string {
   const v = normalizeVoteContent(vote.content);
@@ -122,6 +124,33 @@ function renderPostNotification(
       )}
       <div class="post-body">${bodies.get(event.id) ?? ''}</div>
     </article>
+  `;
+}
+
+function noteFormHtml(): string {
+  const includeClient = loadClientTagPreference();
+  return `
+    <form class="compose-form" id="notifications-note-form" hidden>
+      <h3>Post a note</h3>
+      <div class="form-row">
+        <label for="notifications-note-content">Note</label>
+        ${mediaAttachHtml()}
+        <textarea id="notifications-note-content" name="content" rows="6" required placeholder="Type @ to mention someone"></textarea>
+      </div>
+      <div class="form-row form-row-inline">
+        <label class="checkbox-label">
+          <input type="checkbox" name="includeClientTag" ${includeClient ? 'checked' : ''} />
+          Include <span class="mono">client:${escapeHtml(CLIENT_TAG)}</span> tag
+        </label>
+      </div>
+      <div class="form-actions">
+        <button type="submit" class="btn-primary">Post note</button>
+        ${composePreviewButtonsHtml()}
+        <button type="button" class="btn-clear" data-action="clear">Clear</button>
+        <button type="button" class="btn-cancel" data-action="cancel">Cancel</button>
+        <span class="form-status" aria-live="polite"></span>
+      </div>
+    </form>
   `;
 }
 
@@ -350,6 +379,120 @@ function bindNotificationsReply(
   });
 }
 
+function bindNotificationsNoteCompose(
+  root: ParentNode,
+  onSuccess: () => void,
+): void {
+  const form = root.querySelector<HTMLFormElement>('#notifications-note-form');
+  const composeBtn = root.querySelector<HTMLButtonElement>('#notification-compose-btn');
+  if (!form || !composeBtn) return;
+  if (form.dataset.notificationsNoteBound === '1') return;
+  form.dataset.notificationsNoteBound = '1';
+
+  const statusEl = form.querySelector('.form-status')!;
+
+  const setOpen = (open: boolean): void => {
+    form.hidden = !open;
+    composeBtn.classList.toggle('active', open);
+    composeBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
+    if (open) {
+      form.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      form.querySelector('textarea')?.focus();
+    }
+  };
+
+  composeBtn.addEventListener('click', () => {
+    setOpen(form.hidden);
+  });
+
+  bindMediaAttach(form, '[name="content"]', (msg, isError) => {
+    statusEl.textContent = msg;
+    statusEl.classList.toggle('error', isError);
+  });
+  bindMentionAutocomplete(form.querySelector('textarea')!);
+
+  const setStatus = (message: string, isError = false): void => {
+    statusEl.textContent = message;
+    statusEl.classList.toggle('error', isError);
+  };
+
+  bindComposePreview(
+    form,
+    async (): Promise<ComposeDraftResult> => {
+      if (isFormUploading(form)) {
+        return { ok: false, message: 'Wait for uploads to finish' };
+      }
+
+      const content = (form.querySelector('[name="content"]') as HTMLTextAreaElement).value.trim();
+      if (!content) return { ok: false, message: 'Enter a note' };
+
+      const includeClientTag =
+        (form.querySelector('[name="includeClientTag"]') as HTMLInputElement)?.checked ?? false;
+      saveClientTagPreference(includeClientTag);
+
+      const template = await buildNoteDraft({ content, includeClientTag });
+      return { ok: true, template };
+    },
+    setStatus,
+  );
+
+  form.querySelector('[data-action="clear"]')?.addEventListener('click', () => {
+    if (isFormUploading(form)) return;
+    (form.querySelector('textarea') as HTMLTextAreaElement).value = '';
+    clearMediaAttach(form);
+    setStatus('');
+    form.querySelector('textarea')?.focus();
+  });
+
+  form.querySelector('[data-action="cancel"]')?.addEventListener('click', () => {
+    if (isFormUploading(form)) return;
+    (form.querySelector('textarea') as HTMLTextAreaElement).value = '';
+    clearMediaAttach(form);
+    setStatus('');
+    setOpen(false);
+  });
+
+  form.addEventListener('submit', (e) => {
+    e.preventDefault();
+    void (async () => {
+      if (isFormUploading(form)) {
+        setStatus('Wait for uploads to finish', true);
+        return;
+      }
+
+      const content = (form.querySelector('[name="content"]') as HTMLTextAreaElement).value.trim();
+      if (!content) return;
+
+      const includeClientTag =
+        (form.querySelector('[name="includeClientTag"]') as HTMLInputElement)?.checked ?? false;
+      saveClientTagPreference(includeClientTag);
+
+      form.querySelectorAll('button, textarea').forEach((el) => {
+        (el as HTMLButtonElement).disabled = true;
+      });
+      setStatus('Signing & publishing…');
+
+      try {
+        await resolveSigningIdentity(true);
+        await publishNote({ content, includeClientTag });
+        (form.querySelector('textarea') as HTMLTextAreaElement).value = '';
+        clearMediaAttach(form);
+        setOpen(false);
+        setStatus('Posted!');
+        form.querySelectorAll('button, textarea').forEach((el) => {
+          (el as HTMLButtonElement).disabled = false;
+        });
+        onSuccess();
+      } catch (err) {
+        setStatus(String(err), true);
+        form.querySelectorAll('button, textarea').forEach((el) => {
+          (el as HTMLButtonElement).disabled = false;
+        });
+      }
+    })();
+  });
+}
+
 let notificationsRenderGen = 0;
 
 const notificationSnapshots = new Map<string, NotificationItem[]>();
@@ -385,12 +528,23 @@ export async function renderNotifications(root: HTMLElement): Promise<void> {
     <main>
       <section class="panel">
         <div class="notification-toolbar">
-          <h2>Notifications</h2>
+          <div class="notification-toolbar-head">
+            <h2>Notifications</h2>
+            <button
+              type="button"
+              id="notification-compose-btn"
+              class="btn-icon"
+              title="Post a note"
+              aria-label="Post a note"
+              aria-expanded="false"
+            >${NOTE_COMPOSE_ICON}</button>
+          </div>
           <div class="notification-toolbar-actions">
             ${queryAgeSelectHtml(age, 'notification-age')}
             <button type="button" id="notification-scope-btn" class="btn-subtle"></button>
           </div>
         </div>
+        ${noteFormHtml()}
         <p class="notification-scope-hint muted" id="notification-scope-hint"></p>
         <p class="notification-load-status muted" id="notification-load-status" hidden></p>
         <div id="notification-list"><p class="muted">Preparing notifications…</p></div>
@@ -697,5 +851,8 @@ export async function renderNotifications(root: HTMLElement): Promise<void> {
   });
 
   updateScopeUi();
+  bindNotificationsNoteCompose(panel, () => {
+    void loadList(age, true);
+  });
   await loadList(age, false);
 }
